@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>古籍印章设计</title>
+    <!-- 引入 Tailwind 核心脚本 (与主程序一致) -->
+    <script src="./static/tailwindcss.js"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'xuan': 'var(--color-xuan)',
+                        'xuan-base': 'var(--color-xuan-base)',
+                        'xuan-dark': 'var(--color-xuan-dark)',
+                        'gu': 'var(--color-gu)',
+                        'gu-dark': 'var(--color-gu-dark)',
+                        'zheshi': 'var(--color-zheshi)',
+                        'zheshi-light': 'var(--color-zheshi-light)',
+                        'zheshi-dark': 'var(--color-zheshi-dark)',
+                        'zheshi-fade': 'var(--color-zheshi-fade)',
+                        'mozhi': 'var(--color-mozhi)',
+                        'mozhi-fade': 'var(--color-mozhi-fade)',
+                        'jin': 'var(--color-jin)',
+                        'panel': 'var(--bg-panel)'
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        :root {
+            /* 统一主题色变量 (与主程序保持完全一致) */
+            --bg-body: #e4ddcf;
+            --bg-panel: #ffffff;
+            --color-xuan: #fcfaf6;
+            --color-xuan-base: #f5f1e8;
+            --color-xuan-dark: #e9e1d1;
+            --color-gu: #e0d6c8;
+            --color-gu-dark: #c7bca9;
+            --color-zheshi: #A23722;
+            --color-zheshi-light: #bf4e30;
+            --color-zheshi-dark: #8c2f1b;
+            --zheshi-rgb: 162, 55, 34;
+            --color-mozhi: #362b26;
+            --color-mozhi-fade: #7a685e;
+            --color-jin: #c8a04c;
+        }
+
+        .form-select-gu {
+            appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%23A23722' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+            background-position: right 0.5rem center;
+            background-repeat: no-repeat;
+            background-size: 1.2em 1.2em;
+            padding-right: 1.8rem;
+        }
+
+        input[type="color"] {
+            padding: 2px;
+            cursor: pointer;
+            background: #fff;
+        }
+
+        .toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 36px;
+            height: 20px;
+            flex-shrink: 0;
+        }
+
+        .toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: var(--color-gu);
+            transition: .3s;
+            border-radius: 20px;
+            border: 1px solid var(--color-gu-dark);
+        }
+
+        .toggle-slider:before {
+            position: absolute;
+            content: "";
+            height: 14px;
+            width: 14px;
+            left: 2px;
+            bottom: 2px;
+            background-color: #ffffff;
+            transition: .3s;
+            border-radius: 50%;
+            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+        }
+
+        input:checked+.toggle-slider {
+            background-color: var(--color-zheshi);
+            border-color: var(--color-zheshi);
+        }
+
+        input:checked+.toggle-slider:before {
+            transform: translateX(16px);
+        }
+
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+        }
+
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px;
+            width: 16px;
+            border-radius: 50%;
+            background: #fff;
+            border: 2px solid var(--color-zheshi);
+            cursor: pointer;
+            margin-top: -6px;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+        }
+
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: var(--color-gu-dark);
+            border-radius: 2px;
+        }
+
+        input[type=range]:focus {
+            outline: none;
+        }
+
+        input[type=range]:focus::-webkit-slider-runnable-track {
+            background: var(--color-zheshi-light);
+        }
+
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: rgba(var(--zheshi-rgb), 0.2);
+            border-radius: 3px;
+        }
+    </style>
+</head>
+
+<body
+    class="text-mozhi flex h-screen overflow-hidden antialiased bg-[url('data:image/svg+xml,%3Csvg width=\'200\' height=\'200\' viewBox=\'0 0 200 200\' xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cfilter id=\'noise\'%3E%3CfeTurbulence type=\'fractalNoise\' baseFrequency=\'0.65\' numOctaves=\'3\' stitchTiles=\'stitch\'/%3E%3C/filter%3E%3Crect width=\'100%25\' height=\'100%25\' filter=\'url(%23noise)\' opacity=\'0.03\'/%3E%3C/svg%3E')] bg-body leading-relaxed">
+    <div
+        class="w-[340px] shrink-0 bg-xuan border-r border-gu p-4 overflow-y-auto flex flex-col shadow-[2px_0_10px_rgba(0,0,0,0.05)] z-10">
+
+        <!-- 排版设置 -->
+        <div class="mb-3 bg-panel border border-gu rounded-md overflow-hidden shadow-sm shrink-0" data-default-expanded="true">
+            <div class="px-4 py-3 bg-xuan-base flex items-center justify-between text-sm font-bold text-mozhi border-b border-gu tracking-wide cursor-pointer select-none hover:bg-xuan-dark transition-colors"
+                onclick="toggleAcc(this)">
+                <span>排版设置</span>
+                <svg class="text-mozhi-fade transition-transform duration-300 transform rotate-0" viewBox="0 0 20 20"
+                    width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round">
+                    <polyline points="5,8 10,13 15,8" />
+                </svg>
+            </div>
+            <div class="p-4 flex flex-col gap-3 acc-content">
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">印文内容</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="text"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="sealText" value="古本藏书" maxlength="16">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">排版方向</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <select
+                            class="form-select-gu w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="layoutDir">
+                            <option value="v-rl" selected>竖排：从右向左</option>
+                            <option value="v-lr">竖排：从左向右</option>
+                            <option value="h-rl">横排：从右向左</option>
+                            <option value="h-lr">横排：从左向右</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">网格(列x行)</label>
+                    <div class="flex-1 w-full flex gap-1 items-center">
+                        <input type="number"
+                            class="w-full text-center bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="gridCols" value="" placeholder="自动" min="1" max="10">
+                        <span class="text-mozhi-fade text-xs">×</span>
+                        <input type="number"
+                            class="w-full text-center bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="gridRows" value="" placeholder="自动" min="1" max="10">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 全局参数 -->
+        <div class="mb-3 bg-panel border border-gu rounded-md overflow-hidden shadow-sm shrink-0" data-default-expanded="true">
+            <div class="px-4 py-3 bg-xuan-base flex items-center justify-between text-sm font-bold text-mozhi border-b border-gu tracking-wide cursor-pointer select-none hover:bg-xuan-dark transition-colors"
+                onclick="toggleAcc(this)">
+                <span>全局参数</span>
+                <svg class="text-mozhi-fade transition-transform duration-300 transform rotate-0" viewBox="0 0 20 20"
+                    width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round">
+                    <polyline points="5,8 10,13 15,8" />
+                </svg>
+            </div>
+            <div class="p-4 flex flex-col gap-3 acc-content">
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">系统字体</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <select
+                            class="form-select-gu w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="yfont">
+                            <option value="KaiTi, 楷体, STKaiti, serif">默认楷体</option>
+                        </select>
+                        <button
+                            class="px-2.5 py-1.5 bg-xuan-base text-mozhi border border-gu-dark rounded text-xs cursor-pointer transition-all whitespace-nowrap hover:bg-gu hover:text-zheshi hover:border-zheshi"
+                            onclick="loadLocalFonts()">读取</button>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">刻章方式</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <select
+                            class="form-select-gu w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="ytype">
+                            <option value="0">阴刻</option>
+                            <option value="1" selected>阳刻</option>
+                            <option value="2">分格阴刻</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">印框类型</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <select
+                            class="form-select-gu w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="ft">
+                            <option value="0">圆形</option>
+                            <option value="1">方形</option>
+                            <option value="2" selected>圆角方形</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">印泥颜色</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="color" class="w-full h-8 border border-gu-dark rounded outline-none" id="ycolor"
+                            value="#e52e24">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">字号(mm)</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="globalFontSize" value="16" step="0.5" min="1">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">横纵字距(mm)</label>
+                    <div class="flex-1 w-full flex gap-1.5 items-center">
+                        <span class="text-[11px] text-mozhi-fade shrink-0">横</span>
+                        <input type="number"
+                            class="w-full text-center bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="horizontalCharSpacing" value="0.5" step="0.1" min="-10" title="横向字距；负值使文字更靠近">
+                        <span class="text-[11px] text-mozhi-fade shrink-0">纵</span>
+                        <input type="number"
+                            class="w-full text-center bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="verticalCharSpacing" value="0.5" step="0.1" min="-10" title="纵向字距；负值使文字更靠近">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">尺寸W/H(mm)</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="fw" value="30" min="1" title="宽">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="fh" value="30" min="1" title="高">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 边角与间隙 -->
+        <div class="mb-3 bg-panel border border-gu rounded-md overflow-hidden shadow-sm shrink-0" data-default-expanded="true">
+            <div class="px-4 py-3 bg-xuan-base flex items-center justify-between text-sm font-bold text-mozhi border-b border-gu tracking-wide cursor-pointer select-none hover:bg-xuan-dark transition-colors"
+                onclick="toggleAcc(this)">
+                <span>边角与间隙</span>
+                <svg class="text-mozhi-fade transition-transform duration-300 transform rotate-0" viewBox="0 0 20 20"
+                    width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round">
+                    <polyline points="5,8 10,13 15,8" />
+                </svg>
+            </div>
+            <div class="p-4 flex flex-col gap-3 acc-content">
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">外框粗细(mm)</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="folw" value="1.2" step="0.1">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">圆角半径(mm)</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="frr" value="3" step="0.5">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">分格间隙(mm)</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="cellGap" value="0.5" step="0.1" title="仅分格阴刻生效">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 做旧效果 -->
+        <div class="mb-3 bg-panel border border-gu rounded-md overflow-hidden shadow-sm shrink-0" data-default-expanded="true">
+            <div class="px-4 py-3 bg-xuan-base flex items-center justify-between text-sm font-bold text-mozhi border-b border-gu tracking-wide cursor-pointer select-none hover:bg-xuan-dark transition-colors"
+                onclick="toggleAcc(this)">
+                <span>做旧效果</span>
+                <svg class="text-mozhi-fade transition-transform duration-300 transform rotate-0" viewBox="0 0 20 20"
+                    width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round">
+                    <polyline points="5,8 10,13 15,8" />
+                </svg>
+            </div>
+            <div class="p-4 flex flex-col gap-3 acc-content">
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">破损纹理</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <select
+                            class="form-select-gu w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="textureMask">
+                            <option value="none" selected>无遮罩</option>
+                            <option value="mask1">污渍纹理 1</option>
+                            <option value="mask2">污渍纹理 2</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">印泥晕染</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="range" id="ebr" value="0.5" min="0" max="20" step="0.1" class="w-full">
+                        <span id="ebrVal" class="text-xs text-mozhi-fade w-8 text-right">0.5</span>
+                    </div>
+                </div>
+
+                <!-- 遮罩缩放 -->
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">遮罩缩放</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="range" id="maskScale" value="1.0" min="0.1" max="3" step="0.1" class="w-full">
+                        <span id="maskScaleVal" class="text-xs text-mozhi-fade w-8 text-right">1.0</span>
+                    </div>
+                </div>
+                <!-- 遮罩旋转 -->
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">遮罩旋转</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="range" id="maskRotation" value="0" min="0" max="360" step="1" class="w-full">
+                        <span id="maskRotationVal" class="text-xs text-mozhi-fade w-8 text-right">0°</span>
+                    </div>
+                </div>
+                <!-- 遮罩强度 -->
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">遮罩强度</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="range" id="maskIntensity" value="0.8" min="0" max="1" step="0.05" class="w-full">
+                        <span id="maskIntensityVal" class="text-xs text-mozhi-fade w-8 text-right">0.80</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 单字微调 (默认折叠) -->
+        <div class="mb-3 bg-panel border border-gu rounded-md overflow-hidden shadow-sm shrink-0" data-default-expanded="false">
+            <div class="px-4 py-3 bg-xuan-base flex items-center justify-between text-sm font-bold text-mozhi border-b border-gu tracking-wide cursor-pointer select-none hover:bg-xuan-dark transition-colors"
+                onclick="toggleAcc(this)">
+                <span>单字微调</span>
+                <svg class="text-mozhi-fade transition-transform duration-300 transform rotate-[-90deg]"
+                    viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
+                    stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="5,8 10,13 15,8" />
+                </svg>
+            </div>
+            <!-- 使用 Tailwind 的 hidden 类初始化隐藏 -->
+            <div class="p-3 flex flex-col gap-3 acc-content hidden">
+                <div id="chars-container" class="flex flex-col gap-2"></div>
+            </div>
+        </div>
+
+        <!-- 附加属性块 (默认折叠) -->
+        <div class="mb-3 bg-panel border border-gu rounded-md overflow-hidden shadow-sm shrink-0" data-default-expanded="false">
+            <div class="px-4 py-3 bg-xuan-base flex items-center justify-between text-sm font-bold text-mozhi border-b border-gu tracking-wide cursor-pointer select-none hover:bg-xuan-dark transition-colors"
+                onclick="toggleAcc(this)">
+                <span>附加到正文</span>
+                <div class="flex items-center gap-2">
+                    <label class="toggle-switch" onclick="event.stopPropagation()">
+                        <input type="checkbox" id="attachEnable" onchange="toggleAttach()">
+                        <span class="toggle-slider"></span>
+                    </label>
+                    <svg id="attachArrow"
+                        class="text-mozhi-fade transition-transform duration-300 transform rotate-[-90deg]"
+                        viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="5,8 10,13 15,8" />
+                    </svg>
+                </div>
+            </div>
+            <div class="p-4 flex flex-col gap-3 acc-content border-t border-gu border-dashed hidden" id="attachBody">
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">目标页码</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="attachPage" value="1" min="1">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">位置X/Y(mm)</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15 text-center"
+                            id="attachX" value="10" step="0.5">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15 text-center"
+                            id="attachY" value="10" step="0.5">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">尺寸W/H(mm)</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15 text-center"
+                            id="attachW" value="30" step="0.5">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15 text-center"
+                            id="attachH" value="30" step="0.5">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">透明/旋转</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15 text-center"
+                            id="attachT" value="1" step="0.1" min="0" max="1" title="透明度(0-1)">
+                        <input type="number"
+                            class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15 text-center"
+                            id="attachR" value="0" step="1" title="旋转角度">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                    <label class="text-[13px] text-mozhi-fade w-[90px] shrink-0 whitespace-nowrap">图层层级</label>
+                    <div class="flex-1 w-full flex gap-2 items-center">
+                        <select
+                            class="form-select-gu w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2.5 py-1.5 text-xs focus:border-zheshi focus:ring-2 focus:ring-zheshi/15"
+                            id="attachL">
+                            <option value="1" selected>文字下方</option>
+                            <option value="0">文字上方</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="h-[30px] shrink-0"></div>
+    </div>
+
+    <!-- 主画布区 -->
+    <div class="flex-1 flex justify-center items-center bg-xuan-base relative">
+        <!-- 完成按钮固定在预览区域右上角 -->
+        <button
+            class="absolute top-4 right-4 z-20 bg-zheshi text-white border border-zheshi-dark px-5 py-2.5 rounded text-sm font-bold cursor-pointer transition-all hover:bg-zheshi-light hover:-translate-y-px hover:shadow-[0_2px_8px_rgba(162,55,34,0.25)] tracking-widest shadow-[0_2px_8px_rgba(162,55,34,0.15)]"
+            onclick="finishAndAddToLibrary()">完成并加入图库</button>
+        <canvas id="yinnCanvas"
+            class="bg-transparent transition-transform duration-200 hover:scale-[1.02] hover:-translate-y-0.5"></canvas>
+    </div>
+
+    <!-- 隐藏的 SVG 滤镜容器 -->
+    <div id="svgFilter" class="hidden">
+        <svg width="0" height="0" style="position:absolute; z-index:-1;">
+            <defs>
+                <filter id="realistic-ink">
+                    <feTurbulence type="fractalNoise" baseFrequency="0.15" numOctaves="3" result="noise" />
+                    <feDisplacementMap in="SourceGraphic" in2="noise" id="ink-displacement" scale="0"
+                        xChannelSelector="R" yChannelSelector="G" result="displaced" />
+                </filter>
+            </defs>
+        </svg>
+    </div>
+
+    <script>
+        // --- 交互控制 ---
+        function toggleAcc(headerEl) {
+            const content = headerEl.nextElementSibling;
+            if (!content || !content.classList.contains('acc-content')) return;
+            const isHidden = content.classList.toggle('hidden');
+            const icon = headerEl.querySelector('svg');
+            if (icon) icon.style.transform = isHidden ? 'rotate(-90deg)' : 'rotate(0deg)';
+        }
+
+        /** 根据 data-default-expanded 初始化所有折叠组的展开/收起状态 */
+        function initAccordions() {
+            document.querySelectorAll('[data-default-expanded]').forEach(group => {
+                const header = group.querySelector('[onclick^="toggleAcc"]');
+                const content = header ? header.nextElementSibling : null;
+                if (!content || !content.classList.contains('acc-content')) return;
+                const expanded = group.dataset.defaultExpanded === 'true';
+                content.classList.toggle('hidden', !expanded);
+                const icon = header.querySelector('svg');
+                if (icon) icon.style.transform = expanded ? 'rotate(0deg)' : 'rotate(-90deg)';
+            });
+        }
+
+        function toggleAttach() {
+            const enabled = document.getElementById('attachEnable').checked;
+            const body = document.getElementById('attachBody');
+            const icon = document.getElementById('attachArrow');
+            if (enabled) {
+                body.classList.remove('hidden');
+                if (icon) icon.style.transform = 'rotate(0deg)';
+            } else {
+                body.classList.add('hidden');
+                if (icon) icon.style.transform = 'rotate(-90deg)';
+            }
+        }
+
+        // 监听范围滑块动态改变 UI 数字
+        ['ebr', 'maskScale', 'maskRotation', 'maskIntensity'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.addEventListener('input', (e) => {
+                    const valEl = document.getElementById(id + 'Val');
+                    if (valEl) {
+                        if (id === 'maskRotation') valEl.textContent = e.target.value + '°';
+                        else valEl.textContent = parseFloat(e.target.value).toFixed(id === 'maskIntensity' ? 2 : 1);
+                    }
+                    render();
+                });
+            }
+        });
+
+        // --- 画布与印章逻辑 ---
+        const canvas = document.getElementById('yinnCanvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        let charsConfig = [];
+
+        let currentFw = parseFloat(document.getElementById('fw').value) || 30;
+        let currentFh = parseFloat(document.getElementById('fh').value) || 30;
+
+        const MM2PX = 10;
+        const PREVIEW_DPI = window.devicePixelRatio > 1 ? window.devicePixelRatio : 1;
+
+        function getVal(id) { return parseFloat(document.getElementById(id).value) || 0; }
+        function getStr(id) { return document.getElementById(id).value; }
+
+        function getGridSpacingPx(cols, rows, frameInnerW, frameInnerH) {
+            const requestedHorizontal = getVal('horizontalCharSpacing') * MM2PX;
+            const requestedVertical = getVal('verticalCharSpacing') * MM2PX;
+
+            // Zero means adjacent cells have no gap. Negative values overlap neighbours, while the clamp keeps
+            // the row/column advance positive and leaves at least one pixel for every cell.
+            const minHorizontal = cols > 1 ? Math.min(0, cols - frameInnerW) : 0;
+            const minVertical = rows > 1 ? Math.min(0, rows - frameInnerH) : 0;
+            const maxHorizontal = cols > 1 ? Math.max(0, (frameInnerW - cols) / (cols - 1)) : 0;
+            const maxVertical = rows > 1 ? Math.max(0, (frameInnerH - rows) / (rows - 1)) : 0;
+
+            return {
+                horizontal: Math.max(minHorizontal, Math.min(requestedHorizontal, maxHorizontal)),
+                vertical: Math.max(minVertical, Math.min(requestedVertical, maxVertical))
+            };
+        }
+
+        const maskData = {
+            'none': null,
+            'mask1': './images/mask.jpg',
+            'mask2': './images/mask.jpg'
+        };
+        const loadedMasks = {};
+        for (let key in maskData) {
+            if (maskData[key]) {
+                let img = new Image();
+                img.src = maskData[key];
+                img.onload = () => { loadedMasks[key] = img; render(); };
+            }
+        }
+
+        let fontListLoaded = false;
+
+        async function loadLocalFonts() {
+            if (fontListLoaded) return;
+            if (window.parent && window.parent !== window) {
+                const btn = event && event.target && event.target.closest('button');
+                if (btn) { btn.textContent = '加载中…'; btn.disabled = true; }
+                window.parent.postMessage({ type: 'requestFonts' }, '*');
+                return;
+            }
+            await loadLocalFontsStandalone();
+        }
+
+        async function loadLocalFontsStandalone() {
+            if (!('queryLocalFonts' in window)) {
+                alert('当前浏览器不支持字体读取功能，请使用最新版 Chrome/Edge');
+                return;
+            }
+            try {
+                const fonts = await window.queryLocalFonts();
+                populateFontSelect(fonts);
+                alert(`成功加载 ${new Set(fonts.map(f => f.family)).size} 款本地字体`);
+                render();
+            } catch (err) {
+                console.error(err);
+                alert('获取字体失败：请授予字体访问权限');
+            }
+        }
+
+        function populateFontSelect(fonts) {
+            const fontSelect = document.getElementById('yfont');
+            const prevVal = fontSelect.value;
+            let html = '<option value="KaiTi, 楷体, STKaiti, serif">默认楷体</option>';
+            const fontSet = new Set();
+            fonts.forEach(font => {
+                if (!font.family || fontSet.has(font.family)) return;
+                fontSet.add(font.family);
+                const safeFamily = font.family.replace(/"/g, '\\"');
+                const safeFull = (font.fullName || font.family).replace(/</g, '&lt;');
+                html += `<option value="${safeFamily}">${safeFull}</option>`;
+            });
+            fontSelect.innerHTML = html;
+            if (prevVal) fontSelect.value = prevVal;
+            fontListLoaded = true;
+            const btn = document.querySelector('button[onclick="loadLocalFonts()"]');
+            if (btn) { btn.textContent = '重新读取'; btn.disabled = false; }
+        }
+
+        window.addEventListener('message', (e) => {
+            if (e.data && e.data.type === 'fontList') {
+                if (e.data.fonts && e.data.fonts.length > 0) {
+                    populateFontSelect(e.data.fonts);
+                    render();
+                } else if (e.data.error) {
+                    const btn = document.querySelector('button[onclick="loadLocalFonts()"]');
+                    if (btn) { btn.textContent = '重新读取'; btn.disabled = false; }
+                    alert('获取字体失败：' + e.data.error);
+                }
+            }
+        });
+
+        function handleFrameSizeChange() {
+            const newFw = getVal('fw');
+            const newFh = getVal('fh');
+            if (newFw <= 0 || newFh <= 0) return;
+
+            const text = getStr('sealText').replace(/\s+/g, '').substring(0, 9);
+            const dir = getStr('layoutDir');
+            const N = text.length || 1;
+
+            let cols = parseInt(document.getElementById('gridCols').value);
+            let rows = parseInt(document.getElementById('gridRows').value);
+
+            if (!cols || !rows) {
+                let autoCols, autoRows;
+                if (N === 2) {
+                    autoCols = dir.startsWith('v') ? 1 : 2;
+                    autoRows = dir.startsWith('v') ? 2 : 1;
+                } else {
+                    let size = Math.ceil(Math.sqrt(N));
+                    autoCols = size;
+                    autoRows = size;
+                }
+                cols = cols || autoCols;
+                rows = rows || autoRows;
+            }
+
+            const folw = getVal('folw');
+            const padding = 0.5;
+
+            const oldFrameInnerW = currentFw - folw * 2 - padding * 2;
+            const oldFrameInnerH = currentFh - folw * 2 - padding * 2;
+            // 按照新逻辑，基础网格不受字距影响
+            const oldCellMin = Math.max(0.1, Math.min(
+                (oldFrameInnerW * MM2PX) / cols,
+                (oldFrameInnerH * MM2PX) / rows
+            ) / MM2PX);
+
+            let currentFontSize = getVal('globalFontSize') || 8;
+            let scaleRatio = currentFontSize / oldCellMin;
+
+            const newFrameInnerW = newFw - folw * 2 - padding * 2;
+            const newFrameInnerH = newFh - folw * 2 - padding * 2;
+            
+            // 按照新逻辑，基础网格不受字距影响
+            const newCellMin = Math.max(0.1, Math.min(
+                (newFrameInnerW * MM2PX) / cols,
+                (newFrameInnerH * MM2PX) / rows
+            ) / MM2PX);
+
+            let newFontSize = scaleRatio * newCellMin;
+
+            document.getElementById('globalFontSize').value = newFontSize.toFixed(1);
+            currentFw = newFw;
+            currentFh = newFh;
+
+            generateLayout();
+        }
+
+        function generateLayout() {
+            const text = getStr('sealText').replace(/\s+/g, '').substring(0, 9);
+            const dir = getStr('layoutDir');
+            const N = text.length;
+            const globalFontMm = getVal('globalFontSize');
+
+            currentFw = getVal('fw') || 30;
+            currentFh = getVal('fh') || 30;
+
+            if (N === 0) {
+                charsConfig = [];
+                initCharEditors();
+                render();
+                return;
+            }
+
+            let cols = parseInt(document.getElementById('gridCols').value);
+            let rows = parseInt(document.getElementById('gridRows').value);
+
+            // 如果行列未填全，则自动推算
+            if (!cols || !rows) {
+                let autoCols, autoRows;
+                if (N === 2) {
+                    autoCols = dir.startsWith('v') ? 1 : 2;
+                    autoRows = dir.startsWith('v') ? 2 : 1;
+                } else {
+                    let size = Math.ceil(Math.sqrt(N));
+                    autoCols = size;
+                    autoRows = size;
+                }
+                cols = cols || autoCols;
+                rows = rows || autoRows;
+            }
+
+            const fw_px = currentFw * MM2PX;
+            const fh_px = currentFh * MM2PX;
+            const folw_px = getVal('folw') * MM2PX;
+            const globalFontPx = globalFontMm * MM2PX;
+
+            const padding_px = 0.5 * MM2PX;
+            const canvasPadding = 10;
+
+            const frameInnerW = fw_px - folw_px * 2 - padding_px * 2;
+            const frameInnerH = fh_px - folw_px * 2 - padding_px * 2;
+
+            const spacing = getGridSpacingPx(cols, rows, frameInnerW, frameInnerH);
+            const cellW = (frameInnerW - spacing.horizontal * (cols - 1)) / cols;
+            const cellH = (frameInnerH - spacing.vertical * (rows - 1)) / rows;
+
+            const bgCellW = frameInnerW / cols;
+            const bgCellH = frameInnerH / rows;
+            const baseCellMin = Math.min(bgCellW, bgCellH);
+
+            charsConfig = [];
+            const margin = 1;
+
+            const startX = canvasPadding + folw_px + padding_px;
+            const startY = canvasPadding + folw_px + padding_px;
+
+            for (let i = 0; i < N; i++) {
+                let c = 0, r = 0;
+                if (dir === 'v-rl') { c = (cols - 1) - Math.floor(i / rows); r = i % rows; }
+                else if (dir === 'v-lr') { c = Math.floor(i / rows); r = i % rows; }
+                else if (dir === 'h-rl') { r = Math.floor(i / cols); c = (cols - 1) - (i % cols); }
+                else if (dir === 'h-lr') { r = Math.floor(i / cols); c = i % cols; }
+
+                const centerX = startX + c * (cellW + spacing.horizontal) + cellW / 2;
+                const centerY = startY + r * (cellH + spacing.vertical) + cellH / 2;
+
+                const bgX = startX + c * bgCellW + bgCellW / 2;
+                const bgY = startY + r * bgCellH + bgCellH / 2;
+
+                const size = globalFontPx;
+
+                // 终极完美计算公式：
+                // 1. (cellW/cellH * margin) 负责随字距动态挤压网格（无交叉轴畸变，始终严丝合缝）
+                // 2. / baseCellMin 确保在默认字号 (size ≈ baseCellMin) 时，scale 恰好为 1 或真实的拉伸比例
+                // 3. 最终在 render 时， drawn_width = size * scaleX，因此 globalFontSize 完美夺回控制权！
+                let scaleX = (cellW * margin) / baseCellMin;
+                let scaleY = (cellH * margin) / baseCellMin;
+
+                charsConfig.push({
+                    char: text[i],
+                    x: centerX,
+                    y: centerY,
+                    size: size,
+                    cellW: cellW,
+                    cellH: cellH,
+                    bgX: bgX,
+                    bgY: bgY,
+                    bgW: bgCellW,
+                    bgH: bgCellH,
+                    scaleX: parseFloat(scaleX.toFixed(2)),
+                    scaleY: parseFloat(scaleY.toFixed(2)),
+                    rot: 0
+                });
+            }
+            initCharEditors();
+            render();
+        }
+
+        function initCharEditors() {
+            const container = document.getElementById('chars-container');
+            container.innerHTML = '';
+            charsConfig.forEach((cfg, index) => {
+                const html = `
+                <div class="bg-xuan-base border border-gu rounded-md p-3 flex gap-3 items-start char-card">
+                    <div class="w-9 h-9 shrink-0 bg-panel text-zheshi border border-gu-dark rounded-md flex justify-center items-center text-lg font-bold mt-0.5">${cfg.char}</div>
+                    <div class="flex-1 flex flex-col gap-2 w-full">
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="text-[12px] text-mozhi-fade w-[45px] shrink-0">字号</label>
+                            <div class="flex-1"><input class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1 text-[12px] text-center focus:border-zheshi focus:ring-2 focus:ring-zheshi/15" type="number" value="${(cfg.size / MM2PX).toFixed(1)}" step="0.5"></div>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="text-[12px] text-mozhi-fade w-[45px] shrink-0">X坐标</label>
+                            <div class="flex-1"><input class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1 text-[12px] text-center focus:border-zheshi focus:ring-2 focus:ring-zheshi/15" type="number" value="${(cfg.x / MM2PX).toFixed(1)}" step="0.5"></div>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="text-[12px] text-mozhi-fade w-[45px] shrink-0">Y坐标</label>
+                            <div class="flex-1"><input class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1 text-[12px] text-center focus:border-zheshi focus:ring-2 focus:ring-zheshi/15" type="number" value="${(cfg.y / MM2PX).toFixed(1)}" step="0.5"></div>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="text-[12px] text-mozhi-fade w-[45px] shrink-0">宽缩放</label>
+                            <div class="flex-1"><input class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1 text-[12px] text-center focus:border-zheshi focus:ring-2 focus:ring-zheshi/15" type="number" value="${cfg.scaleX}" step="0.1"></div>
+                        </div>
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="text-[12px] text-mozhi-fade w-[45px] shrink-0">高缩放</label>
+                            <div class="flex-1"><input class="w-full bg-panel border border-gu-dark rounded text-mozhi outline-none transition-all px-2 py-1 text-[12px] text-center focus:border-zheshi focus:ring-2 focus:ring-zheshi/15" type="number" value="${cfg.scaleY}" step="0.1"></div>
+                        </div>
+                    </div>
+                </div>
+                `;
+                container.insertAdjacentHTML('beforeend', html);
+            });
+
+            container.querySelectorAll('input').forEach(input => {
+                input.addEventListener('input', () => {
+                    const editor = input.closest('.char-card');
+                    const index = Array.from(container.children).indexOf(editor);
+                    const inputs = editor.querySelectorAll('input');
+                    const size = parseFloat(inputs[0].value) * MM2PX;
+                    const x = parseFloat(inputs[1].value) * MM2PX;
+                    const y = parseFloat(inputs[2].value) * MM2PX;
+                    const scaleX = parseFloat(inputs[3].value);
+                    const scaleY = parseFloat(inputs[4].value);
+
+                    charsConfig[index] = { ...charsConfig[index], size, x, y, scaleX, scaleY };
+                    render();
+                });
+            });
+        }
+
+        function render() {
+            const ft = getVal('ft');
+            const fw = currentFw * MM2PX;
+            const fh = currentFh * MM2PX;
+            const folw = getVal('folw') * MM2PX;
+            const frr = getVal('frr') * MM2PX;
+
+            const ytype = getVal('ytype');
+            const ycolor = getStr('ycolor');
+            const yfont = getStr('yfont');
+            const ebr = getVal('ebr');
+
+            const selMask = getStr('textureMask');
+            const maskIntensity = getVal('maskIntensity');
+            const maskScale = getVal('maskScale');
+            const maskRotation = getVal('maskRotation');
+
+            const cw = fw + 20;
+            const ch = fh + 20;
+            canvas.width = cw;
+            canvas.height = ch;
+            canvas.style.width = `${(cw / MM2PX) * PREVIEW_DPI}mm`;
+            canvas.style.height = `${(ch / MM2PX) * PREVIEW_DPI}mm`;
+
+            ctx.clearRect(0, 0, cw, ch);
+            const offsetX = 10, offsetY = 10;
+
+            if (ebr > 0) {
+                document.getElementById('ink-displacement').setAttribute('scale', ebr * 4);
+                ctx.filter = 'url(#realistic-ink)';
+            } else {
+                ctx.filter = 'none';
+            }
+            ctx.fillStyle = ycolor;
+            ctx.strokeStyle = ycolor;
+            ctx.lineWidth = folw;
+
+            ctx.beginPath();
+            if (ft === 0) ctx.arc(offsetX + fw / 2, offsetY + fh / 2, Math.min(fw, fh) / 2 - folw / 2, 0, Math.PI * 2);
+            else if (ft === 1) ctx.rect(offsetX + folw / 2, offsetY + folw / 2, fw - folw, fh - folw);
+            else if (ft === 2) ctx.roundRect(offsetX + folw / 2, offsetY + folw / 2, fw - folw, fh - folw, frr);
+
+            if (ytype === 0) {
+                ctx.fill();
+                ctx.globalCompositeOperation = 'destination-out';
+            } else if (ytype === 1) {
+                ctx.stroke();
+                ctx.globalCompositeOperation = 'source-over';
+            } else if (ytype === 2) {
+                ctx.stroke();
+                ctx.fillStyle = ycolor;
+                const cellGap = getVal('cellGap') * MM2PX;
+
+                charsConfig.forEach(cfg => {
+                    const w = Math.max(0, cfg.bgW - cellGap);
+                    const h = Math.max(0, cfg.bgH - cellGap);
+                    const safeFrr = Math.min(frr, w / 2, h / 2);
+
+                    ctx.beginPath();
+                    ctx.roundRect(cfg.bgX - w / 2, cfg.bgY - h / 2, w, h, safeFrr);
+                    ctx.fill();
+                });
+                ctx.globalCompositeOperation = 'destination-out';
+            }
+
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            charsConfig.forEach(cfg => {
+                ctx.save();
+                ctx.font = `${cfg.size}px ${yfont}`;
+                ctx.translate(cfg.x, cfg.y);
+                ctx.scale(cfg.scaleX, cfg.scaleY);
+                ctx.fillStyle = (ytype === 0 || ytype === 2) ? "#000" : ycolor;
+                ctx.fillText(cfg.char, 0, 0);
+                ctx.restore();
+            });
+
+            ctx.filter = 'none';
+            ctx.globalCompositeOperation = 'source-over';
+
+            // 核心修复：支持旋转、平铺缩放的遮罩计算
+            if (selMask !== 'none' && loadedMasks[selMask]) {
+                const maskImg = loadedMasks[selMask];
+
+                const mCanvas = document.createElement('canvas');
+                mCanvas.width = fw;
+                mCanvas.height = fh;
+                const mCtx = mCanvas.getContext('2d');
+
+                // 开启平铺模式，并利用 DOMMatrix 转换进行缩放与旋转
+                const pattern = mCtx.createPattern(maskImg, 'repeat');
+                const matrix = new DOMMatrix();
+                matrix.translateSelf(fw / 2, fh / 2);
+                matrix.rotateSelf(maskRotation);
+                matrix.scaleSelf(maskScale, maskScale);
+                matrix.translateSelf(-fw / 2, -fh / 2);
+                pattern.setTransform(matrix);
+
+                mCtx.fillStyle = pattern;
+                mCtx.fillRect(0, 0, fw, fh);
+
+                const maskData = mCtx.getImageData(0, 0, fw, fh);
+                const targetData = ctx.getImageData(offsetX, offsetY, fw, fh);
+
+                for (let i = 0; i < maskData.data.length; i += 4) {
+                    const r = maskData.data[i];
+                    const g = maskData.data[i + 1];
+                    const b = maskData.data[i + 2];
+                    const luminance = (r * 0.299 + g * 0.587 + b * 0.114);
+
+                    const baseRatio = luminance / 255;
+                    const finalRatio = 1 - maskIntensity * (1 - baseRatio);
+
+                    targetData.data[i + 3] = targetData.data[i + 3] * finalRatio;
+                }
+                ctx.putImageData(targetData, offsetX, offsetY);
+            }
+        }
+
+        function collectAttachParams() {
+            if (!document.getElementById('attachEnable').checked) return null;
+            return {
+                page: parseInt(document.getElementById('attachPage').value) || 1,
+                x: parseFloat(document.getElementById('attachX').value) || 0,
+                y: parseFloat(document.getElementById('attachY').value) || 0,
+                w: parseFloat(document.getElementById('attachW').value) || 30,
+                h: parseFloat(document.getElementById('attachH').value) || 30,
+                t: parseFloat(document.getElementById('attachT').value),
+                r: parseFloat(document.getElementById('attachR').value) || 0,
+                l: parseInt(document.getElementById('attachL').value) || 0
+            };
+        }
+
+        function finishAndAddToLibrary() {
+            const dataURL = canvas.toDataURL('image/png');
+            const params = collectAttachParams();
+            const payload = {
+                type: 'sealGenerated',
+                dataURL: dataURL,
+                name: '印章_' + new Date().getTime(),
+                attachParams: params
+            };
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage(payload, '*');
+            }
+        }
+
+        ['sealText', 'layoutDir', 'gridCols', 'gridRows', 'globalFontSize', 'horizontalCharSpacing', 'verticalCharSpacing'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('input', generateLayout);
+        });
+
+        ['fw', 'fh'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('input', handleFrameSizeChange);
+        });
+
+        ['ytype', 'ft', 'ycolor', 'yfont', 'folw', 'frr', 'ebr', 'textureMask', 'cellGap'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('input', render);
+        });
+
+        const yfontSelect = document.getElementById('yfont');
+        yfontSelect.addEventListener('focus', () => { if (!fontListLoaded) loadLocalFonts(); });
+        yfontSelect.addEventListener('mousedown', () => { if (!fontListLoaded) loadLocalFonts(); });
+
+        window.onload = () => { initAccordions(); generateLayout(); };
+
+        window.addEventListener('resize', () => {
+            const fw = currentFw * MM2PX;
+            const fh = currentFh * MM2PX;
+            canvas.style.width = `${((fw + 20) / MM2PX) * PREVIEW_DPI}mm`;
+            canvas.style.height = `${((fh + 20) / MM2PX) * PREVIEW_DPI}mm`;
+        });
+    </script>
+
+</body>
+
+</html>
