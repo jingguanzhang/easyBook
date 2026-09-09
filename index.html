@@ -2233,6 +2233,18 @@
                 <input class="form-control form-input-gu px-2 py-1.5 text-sm" id="punctAdvanceRatio" step="0.1"
                   type="number" value="" placeholder="自动" />
               </div>
+              <div class="form-row">
+                <label class="form-label" for="ifPunctAvoidHeadTail" title="开启后，行末的结尾标点会与本行文字微调间距，避免落在下一竖列开头；占位高度系数为 0 的角标不占网格，也不会触发避头尾换列；关闭时严格按标准网格逐格排版。">
+                  符号避头尾
+                </label>
+                <div class="form-control flex justify-end">
+                  <label class="toggle-switch">
+                    <input id="ifPunctAvoidHeadTail" type="checkbox" />
+                    <span class="toggle-slider">
+                    </span>
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -4638,7 +4650,13 @@
             innerLineW: mm('coverInnerBorderW', 0.28), lineGap: mm('coverBorderGap', 1.06),
             elements: typeof CoverModule !== 'undefined' ? CoverModule.getElements() : []
           },
-          format: { noComma: chk('ifNocomma'), onlyPeriod: chk('ifOnlyperiod') ?? true, rotatePunct: chk('ifRotatePunct') ?? true, rotateEn: chk('ifRotateEn') },
+          format: {
+            noComma: chk('ifNocomma'),
+            onlyPeriod: chk('ifOnlyperiod') ?? true,
+            rotatePunct: chk('ifRotatePunct') ?? true,
+            rotateEn: chk('ifRotateEn'),
+            punctAvoidHeadTail: chk('ifPunctAvoidHeadTail')
+          },
           texture: document.querySelector('.paper-option.selected')?.dataset.texture || 'white',
           aux: {
             toc: chk('ifToc'),
@@ -5649,7 +5667,7 @@
           const protectSyntax = (pattern, replacer = null) => {
             text = text.replace(pattern, replacer || (match => guardSyntax(match)));
           };
-          protectSyntax(/<STYLE:[^>]+>[\s\S]*?<\/STYLE>/gi);
+          protectSyntax(/<STYLE:[^>]+>[\s\S]*?<\/STYLE:?>/gi);
           protectSyntax(/<IMG:[^>]*>/gi);
           protectSyntax(/\\[^\\]*\\/g);
           protectSyntax(/\|([^|]*)\|/g, (match, body) => `${guardSyntax('|')}${body}${guardSyntax('|')}`);
@@ -8193,7 +8211,7 @@
           ], style.horizontalAlign || 'center', { action: 'change-style', field: 'horizontalAlign' });
           hAlign.className = 'form-input-gu form-select-gu w-full px-2 py-1 text-xs';
           Utils.tag(hAlign, id);
-          hAlign.title = '横距样式在合并格中的水平对齐';
+          hAlign.title = '样式文字在合并格横向样式流中的水平对齐；双列小字按左右子列排布';
           card.appendChild(FormBuilder.rowWith('水平', hAlign));
 
           const vAlign = FormBuilder.select([
@@ -8203,7 +8221,7 @@
           ], style.verticalAlign || 'center', { action: 'change-style', field: 'verticalAlign' });
           vAlign.className = 'form-input-gu form-select-gu w-full px-2 py-1 text-xs';
           Utils.tag(vAlign, id);
-          vAlign.title = '横距样式每一竖行在格内的垂直对齐';
+          vAlign.title = '样式文字在合并格横向样式流中的垂直对齐';
           card.appendChild(FormBuilder.rowWith('垂直', vAlign));
 
           frag.appendChild(card);
@@ -9800,6 +9818,10 @@
         // 旧版 default.gtext 没有书脊宽度字段时，明确恢复为跟随版心。
         if (tabId === 'binding' && !Object.hasOwn(defaultInputs, 'coverSpineWidth')) {
           Utils.setField('coverSpineWidth', 0);
+        }
+        // Older default projects predate this optional typography behavior.
+        if (tabId === 'typography' && !Object.hasOwn(defaultInputs, 'ifPunctAvoidHeadTail')) {
+          Utils.setField('ifPunctAvoidHeadTail', false);
         }
 
         if (tabId === 'framework' && typeof CenterModule !== 'undefined') {

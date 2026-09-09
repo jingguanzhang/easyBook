@@ -99,12 +99,16 @@ class RenderJobContext {
             return Number.isFinite(number) ? number : null;
         };
         const fontSize = toNum(style.fontSize);
+        const hCharSpacing = toNum(style.hCharSpacing);
         return {
             color: style.color || '',
             fontName: style.fontName || '',
             fontSize: fontSize ? Math.min(Math.max(1, fontSize), maxFontSize) : null,
             charSpacing: toNum(style.charSpacing),
-            hCharSpacing: toNum(style.hCharSpacing),
+            // A non-positive multiplier cannot describe a usable horizontal
+            // column distance; treat it as unset so it never inverts or
+            // collapses a merged flow during rendering.
+            hCharSpacing: hCharSpacing !== null && hCharSpacing > 0 ? hCharSpacing : null,
             horizontalAlign: ['left', 'center', 'right'].includes(style.horizontalAlign) ? style.horizontalAlign : 'center',
             verticalAlign: ['top', 'center', 'bottom'].includes(style.verticalAlign) ? style.verticalAlign : 'center'
         };
@@ -448,7 +452,7 @@ class TextParser {
             };
             // These constructs are parsed later as layout syntax. Protect them
             // while filtering ordinary punctuation, then restore them verbatim.
-            protectSyntax(/<STYLE:[^>]+>[\s\S]*?<\/STYLE>/gi);
+            protectSyntax(/<STYLE:[^>]+>[\s\S]*?<\/STYLE:?>/gi);
             protectSyntax(/<IMG:[^>]*>/gi);
             protectSyntax(/\\[^\\]*\\/g);
             protectSyntax(/\|([^|]*)\|/g, (match, body) => `${guardSyntax('|')}${body}${guardSyntax('|')}`);
@@ -721,7 +725,7 @@ class TextParser {
                 : match
         );
 
-        sourceText = sourceText.replace(/<STYLE:([^>]+)>([\s\S]*?)<\/STYLE>/gi, (match, id, body) =>
+        sourceText = sourceText.replace(/<STYLE:([^>]+)>([\s\S]*?)<\/STYLE:?>/gi, (match, id, body) =>
             `<STYLE:${id}>${body.replace(/(?:\\n|\/n)/g, '\uE01D')}</STYLE>`);
 
         const sourceControls = this.consumeControlPrefix(sourceText);
@@ -907,10 +911,24 @@ class TextParser {
     }
 
     static tokenize(rawText, config, context) {
-        let cleanText = rawText.replace(/[\r\f\v\b\u200B\u200C\u200D\uFEFF]/g, '');
-        cleanText = cleanText.replace(/<STYLE:([^>]+)>([\s\S]*?)<\/STYLE>/gi, (match, id, body) =>
-            `<STYLE:${id}>${body.replace(/\n/g, '\uE01D')}</STYLE>`);
-        const lines = cleanText.split('\n');
+        // Keep literal \n and /n distinct until the surrounding paragraph is
+        // known. In ordinary text they are paragraph returns; inside a split
+        // table they are in-cell column breaks.
+        const inlineBreakToken = '\uE01F';
+        let cleanText = String(rawText ?? '')
+            .replace(/\r\n?/g, '\n')
+            .replace(/[\f\v\b\u200B\u200C\u200D\uFEFF]/g, '')
+            .replace(/(?:\\n|\/n)/g, inlineBreakToken);
+        cleanText = cleanText.replace(/<STYLE:([^>]+)>([\s\S]*?)<\/STYLE:?>/gi, (match, id, body) =>
+            `<STYLE:${id}>${body.replace(new RegExp(`[\\n${inlineBreakToken}]`, 'g'), '\uE01D')}</STYLE>`);
+        const hasGridSplitSyntax = text => /[!！]?[+\-:]?[=≈≡]+&*[+\-:]?/.test(text);
+        const lines = cleanText.split('\n').flatMap(line => {
+            if (!line.includes(inlineBreakToken)) return [line];
+            // A split table is one paragraph. Its explicit line break changes
+            // to the next vertical grid column while remaining in this cell.
+            if (hasGridSplitSyntax(line)) return [line.replaceAll(inlineBreakToken, '\uE01D')];
+            return line.split(inlineBreakToken);
+        });
 
         const parsedParas = [];
         const paragraphCache = context?.paragraphCache || new Map();
@@ -946,6 +964,15 @@ class TextParser {
                     pushEmptyParagraph();
                 }
             } else {
+                // Leading line breaks used to be discarded unconditionally.
+                // Treat them exactly like separators: N line breaks create
+                // N-1 empty paragraphs, so a single initial newline has no
+                // visible effect while two initial newlines create one blank
+                // column before the first paragraph.
+                const leadingEmptyCount = Math.max(0, blankLineRun - 1);
+                for (let blankIndex = 0; blankIndex < leadingEmptyCount; blankIndex++) {
+                    pushEmptyParagraph();
+                }
                 blankLineRun = 0;
             }
             hasContent = true;
@@ -2078,6 +2105,15 @@ class LayoutEngine {
 
     getBodyGridMetrics(metrics, breaksGrid = false) {
         const ratio = metrics.explicitCornerAdvanceRatio;
+        if (ratio !== null && Math.abs(ratio) < 0.000001) {
+            return {
+                ...metrics,
+                advanceY: 0,
+                cellHeight: 0,
+                breaksGrid: false,
+                noGridAdvance: true
+            };
+        }
         if (breaksGrid || (ratio !== null && Math.abs(ratio - 1) > 0.000001)) {
             return {
                 ...metrics,
@@ -2211,6 +2247,13 @@ class LayoutEngine {
             (match, id, name) => resolveBodyVariable(BODY_VARIABLE_NAMES[id] || name || '')
         );
 
+        const isZeroAdvancePunctuation = char => {
+            const rawRatio = this.config.page.punctAdvanceRatio;
+            if (rawRatio === null || rawRatio === undefined || rawRatio === '') return false;
+            const ratio = Number(rawRatio);
+            return PUNCT_RULES.CORNER.test(String(char || '')) && Number.isFinite(ratio) && Math.abs(ratio) < 0.000001;
+        };
+
         const countLayoutChars = (run, fontSize) => {
             if (!run) return 0;
             const runText = run.variableName ? resolveBodyVariable(run.variableName) : resolveBodyVariables(run.text);
@@ -2221,6 +2264,7 @@ class LayoutEngine {
             let count = 0;
             for (const ch of runText) {
                 if (ch === '\uE01D') continue;
+                if (isZeroAdvancePunctuation(ch)) continue;
                 if (ch === ' ' || ch === '\t') count += 0.5;
                 else if (ch === '　' || ch === '@' || ch === '$') count += 1;
                 else count++;
@@ -2229,6 +2273,7 @@ class LayoutEngine {
         };
 
         const getLayoutUnit = (char) => {
+            if (isZeroAdvancePunctuation(char)) return 0;
             if (char === ' ' || char === '\t') return 0.5;
             if (char === '　' || char === '@' || char === '$') return 1;
             return 1;
@@ -2243,9 +2288,16 @@ class LayoutEngine {
             const style = getItemStyle(item);
             return style?.charSpacing !== null && style?.charSpacing !== undefined ? (style.charSpacing - 1) * (style.fontSize || F) : fallbackSpacing;
         };
-        const hasExplicitStyleSpacing = (style) => style && (
-            (style.charSpacing !== null && style.charSpacing !== undefined) ||
-            (style.hCharSpacing !== null && style.hCharSpacing !== undefined)
+        // Vertical and horizontal style spacing serve different layout
+        // systems. `charSpacing` changes the vertical advance of glyphs;
+        // `hCharSpacing` is only consumed by horizontal arrangements (merged
+        // style flows and double-column small notes). A horizontal value must
+        // never make ordinary body text leave the grid.
+        const hasVerticalStyleSpacing = style => style && (
+            style.charSpacing !== null && style.charSpacing !== undefined
+        );
+        const hasHorizontalStyleSpacing = style => style && (
+            style.hCharSpacing !== null && style.hCharSpacing !== undefined
         );
         const getStyledFont = (item, fallbackFont) => {
             const style = getItemStyle(item);
@@ -2267,11 +2319,21 @@ class LayoutEngine {
             return quotas;
         };
 
-        const getSectionSpan = (section, para, baseCol = this.absoluteCol) => {
+        let tableSpanForCurrentParagraph = 1;
+        const getExplicitSectionSpan = (section, para, baseCol = this.absoluteCol) => {
             const sideRemaining = this.config.page.cols - (baseCol % this.config.page.cols);
             if (section.mergeCols > 0) return Math.min(sideRemaining, section.mergeCols + 1);
             if (para.mergeCols > 0) return Math.min(sideRemaining, para.mergeCols + 1);
             return 1;
+        };
+        const getSectionSpan = (section, para, baseCol = this.absoluteCol) => {
+            const explicitSpan = getExplicitSectionSpan(section, para, baseCol);
+            // A row without an & marker belongs to the same table width as a
+            // sibling merged row. It is still drawn as individual cells, but
+            // text may continue through those cells before it is clipped.
+            if (explicitSpan > 1 || tableSpanForCurrentParagraph <= 1) return explicitSpan;
+            const sideRemaining = this.config.page.cols - (baseCol % this.config.page.cols);
+            return Math.min(sideRemaining, tableSpanForCurrentParagraph);
         };
 
         const estimateAutoSectionHeight = (section, para, baseCol) => {
@@ -2429,10 +2491,12 @@ class LayoutEngine {
                 }
             }
 
+            let gridFlowStep = this.gridStep;
             const nextColWithIndent = () => {
                 this.advanceCol();
                 this.isParagraphFirstColumn = false;
                 this.cursor.y = this.getLayerTop() + this.getCurrentParagraphIndentH();
+                gridFlowStep = this.gridStep;
             };
             const startState = { textIdx: this.output.texts.length, lineIdx: this.output.lines.length, imgIdx: this.output.images.length };
 
@@ -2441,6 +2505,10 @@ class LayoutEngine {
             const splitStartY = this.cursor.y;
             const splitBottomY = this.getLayerBottom();
             const baseColForSections = this.absoluteCol;
+            tableSpanForCurrentParagraph = Math.max(
+                1,
+                ...sections.map(section => getExplicitSectionSpan(section, para, baseColForSections))
+            );
 
             const padT = this.config.page.padding.t || 0;
             const padB = this.config.page.padding.b || 0;
@@ -2481,13 +2549,34 @@ class LayoutEngine {
 
             const sectionAligns = sections.map(section => section.align);
             const sectionSpans = sections.map(section => getSectionSpan(section, para, baseColForSections));
+            const splitSpanAtSideBoundaries = (startCol, span) => {
+                const pieces = [];
+                let col = Math.max(0, Math.floor(Number(startCol) || 0));
+                let remaining = Math.max(0, Math.floor(Number(span) || 0));
+                const colsPerSide = Math.max(1, this.config.page.cols);
+                while (remaining > 0) {
+                    const sideOffset = ((col % colsPerSide) + colsPerSide) % colsPerSide;
+                    const pieceSpan = Math.min(remaining, colsPerSide - sideOffset);
+                    if (pieceSpan <= 0) break;
+                    pieces.push({ startCol: col, span: pieceSpan });
+                    col += pieceSpan;
+                    remaining -= pieceSpan;
+                }
+                return pieces;
+            };
             const addHLine = (startCol, span, y) => {
                 if (!span || span <= 0 || !isFinite(y)) return;
                 if (this.config.page.hideOuterGridLines) {
                     if (Math.abs(y - (this.getLayerTop() - padT)) < 0.1 || Math.abs(y - (this.getLayerBottom() + padB)) < 0.1) return;
                 }
-                if (this.output.hLines.some(line => line.startCol === startCol && line.span === span && Math.abs(line.y - y) < 0.01)) return;
-                this.output.hLines.push({ startCol, span, y });
+                // A merge can be requested while the cursor is at the last
+                // column of the right side. Never let its horizontal rule
+                // continue through the center/版心 into the left side; keep
+                // one independent segment per physical page side.
+                for (const piece of splitSpanAtSideBoundaries(startCol, span)) {
+                    if (this.output.hLines.some(line => line.startCol === piece.startCol && line.span === piece.span && Math.abs(line.y - y) < 0.01)) continue;
+                    this.output.hLines.push({ ...piece, y });
+                }
             };
 
             let currentSectionIndex = 0;
@@ -2506,11 +2595,11 @@ class LayoutEngine {
             let sectionHasTextContent = false;
             let sectionBalanceText = false;
             let sectionMergeCols = 0;
+            let sectionExtraIndentH = 0;
             let continuedSectionEndCol = null;
             let containerImageEndCol = null;
             let detachedAfterContainerImage = false;
             let implicitSplitLastCol = baseColForSections;
-            const sectionFlowEnds = new Map();
 
             const makeSectionMerge = (section, sIdx) => {
                 const span = getSectionSpan(section, para, baseColForSections);
@@ -2537,7 +2626,9 @@ class LayoutEngine {
                 const currentLocal = this.absoluteCol - sectionBaseCol;
                 if (currentLocal + 1 >= sectionTextColsLimit) return false;
                 setAbsoluteCol(this.absoluteCol + 1);
-                this.cursor.y = sectionContentTopY;
+                this.isParagraphFirstColumn = false;
+                this.cursor.y = sectionContentTopY + (this.currentContinuationIndentH || 0);
+                gridFlowStep = this.gridStep;
                 return true;
             };
 
@@ -2584,12 +2675,18 @@ class LayoutEngine {
                 sectionOverflowClip = hasTableSections && !para.suppressSectionLines && (splitsCount > 0 || para.mergeCols > 0 || section.mergeCols > 0 || section.autoHeight);
                 sectionAutoHeight = !!section.autoHeight;
                 sectionBalanceText = !!section.balanceText;
+                sectionExtraIndentH = 0;
                 const textCount = section.runs.reduce((sum, run) => sum + countLayoutChars(run, F), 0);
                 sectionHasTextContent = textCount > 0;
                 sectionTextColsLimit = sectionBalanceText && textCount > 0 ? Math.min(sectionSpan, Math.ceil(textCount)) : sectionSpan;
                 sectionTextQuotas = sectionBalanceText && sectionTextColsLimit > 1 && textCount > 0 ? makeBalancedQuotas(textCount, sectionTextColsLimit) : null;
                 sectionTextColCounts = Array(sectionTextColsLimit).fill(0);
+                // Each split section starts at its own first column. Once
+                // text advances within that section, the continuation indent
+                // is applied by moveTextWithinSectionSpan().
+                this.isParagraphFirstColumn = true;
                 this.cursor.y = sectionContentTopY;
+                gridFlowStep = this.gridStep;
             };
 
             const finalizeSectionTextCentering = () => {
@@ -2607,16 +2704,57 @@ class LayoutEngine {
                         ? sectionSpans[0]
                         : Math.max(sectionSpans[sIdx - 1], sectionSpans[sIdx]);
                     if (sections[sIdx].hideTopLine) {
-                        hiddenHLineSegments.push({ startCol: sectionBaseCol, span: boundarySpan, y: sectionTopY });
+                        for (const piece of splitSpanAtSideBoundaries(sectionBaseCol, boundarySpan)) {
+                            hiddenHLineSegments.push({ ...piece, y: sectionTopY });
+                        }
                     } else addHLine(sectionBaseCol, boundarySpan, sectionTopY);
                     if (sIdx === sections.length - 1) addHLine(sectionBaseCol, sectionSpans[sIdx], sectionBottomY);
                 } else if (sIdx > 0 && !para.suppressSectionLines) {
                     const boundarySpan = Math.max(sectionSpans[sIdx - 1], sectionSpans[sIdx]);
-                    if (sections[sIdx].hideTopLine) hiddenHLineSegments.push({ startCol: sectionBaseCol, span: boundarySpan, y: sectionTopY });
+                    if (sections[sIdx].hideTopLine) {
+                        for (const piece of splitSpanAtSideBoundaries(sectionBaseCol, boundarySpan)) {
+                            hiddenHLineSegments.push({ ...piece, y: sectionTopY });
+                        }
+                    }
                     else addHLine(sectionBaseCol, boundarySpan, sectionTopY);
                 }
 
-                for (const run of sections[sIdx].runs) {
+                const getRunLeadingForbiddenCount = run => {
+                    if (!run || !['normal', 'title'].includes(run.type)) return 0;
+                    const text = run.variableName
+                        ? resolveBodyVariable(run.variableName)
+                        : resolveBodyVariables(run.text);
+                    if (!text) return 0;
+                    const chars = run.isRaw
+                        ? String(text).split('').map(c => ({ c, isStyleLineBreak: c === '\uE01D' }))
+                        : TextParser.parseStyledChars(String(text), { ...styleState });
+                    let count = 0;
+                    for (const item of chars) {
+                        if (item.isStyleLineBreak) break;
+                        const c = item.c;
+                        if (isZeroAdvancePunctuation(c)) continue;
+                        if (this.config.format.onlyPeriod && !this.hasForcedCornerAdvance() && /^[，。、,\.．！?？!;；:：]$/.test(c)) break;
+                        if (!PUNCT_RULES.FORBIDDEN_START.test(c)) break;
+                        count++;
+                    }
+                    return count;
+                };
+                const getFollowingRunForbiddenPrefix = runIndex => {
+                    for (let i = runIndex + 1; i < sections[sIdx].runs.length; i++) {
+                        const candidate = sections[sIdx].runs[i];
+                        if (!candidate || !['normal', 'title'].includes(candidate.type)) return 0;
+                        const candidateText = candidate.variableName
+                            ? resolveBodyVariable(candidate.variableName)
+                            : resolveBodyVariables(candidate.text);
+                        if (!candidateText) continue;
+                        return getRunLeadingForbiddenCount(candidate);
+                    }
+                    return 0;
+                };
+
+                for (let runIndex = 0; runIndex < sections[sIdx].runs.length; runIndex++) {
+                    const run = sections[sIdx].runs[runIndex];
+                    const nextRunForbiddenPrefix = getFollowingRunForbiddenPrefix(runIndex);
                     this.ensureSpreadMeta();
                     let { colW } = this.getColGeometry(this.absoluteCol);
 
@@ -2858,7 +2996,9 @@ class LayoutEngine {
                             ? resolveBodyVariable(run.variableName, true)
                             : resolveBodyVariables(run.text));
                     let runChars = run.isRaw
-                        ? resolvedRunText.split('').map(c => ({ c, circ: styleState.circ, isYinke: styleState.yinke, isProper: styleState.proper, styleId: styleState.styleId, isCornerCircle: styleState.cornerCircle, isCornerDunhao: styleState.cornerDunhao, isLiteralRaw: isLiteralRawRun }))
+                        ? resolvedRunText.split('').map(c => c === '\uE01D'
+                            ? { c: '', isStyleLineBreak: true, circ: styleState.circ, isYinke: styleState.yinke, isProper: styleState.proper, styleId: styleState.styleId, isCornerCircle: styleState.cornerCircle, isCornerDunhao: styleState.cornerDunhao, isLiteralRaw: isLiteralRawRun }
+                            : { c, circ: styleState.circ, isYinke: styleState.yinke, isProper: styleState.proper, styleId: styleState.styleId, isCornerCircle: styleState.cornerCircle, isCornerDunhao: styleState.cornerDunhao, isLiteralRaw: isLiteralRawRun })
                         : TextParser.parseStyledChars(resolvedRunText, styleState);
                     if (run.type === 'normal' && leadingFlowControls.length) {
                         runChars = [
@@ -2958,16 +3098,33 @@ class LayoutEngine {
                         }
 
                         const noteF = Math.max(10, F * (this.config.page.noteFontSizeRatio || 0.55));
+                        const getSmallMetrics = item => {
+                            const itemStyle = getItemStyle(item);
+                            const itemF = getStyledSize(item, noteF);
+                            const itemSpacing = getStyledSpacing(item, this.actualSpacing);
+                            const itemFont = getStyledFont(item, this.config.fontsObj?.mainF);
+                            const raw = this.getPunctMetrics(item.c, itemF, 0.25, itemFont, itemSpacing);
+                            return this.getBodyGridMetrics(raw, hasVerticalStyleSpacing(itemStyle));
+                        };
 
                         let colCenterX = run.type === 'small_left' ? (2 + noteF / 2) : (run.type === 'small_right' ? (colW - 2 - noteF / 2) : (colW / 2));
 
                         if (run.type === 'note') {
                             const configuredNoteSpacing = Number(this.config.page.noteColSpacing);
                             const noteSpacing = Number.isFinite(configuredNoteSpacing) ? configuredNoteSpacing : 0;
-
-                            const centerRight = colW / 2 + (noteF + noteSpacing) / 2;
-                            const centerLeft = colW / 2 - (noteF + noteSpacing) / 2;
-
+                            // A style's horizontal spacing is meaningful for
+                            // the two side-by-side note columns. Do not feed it
+                            // into the normal body grid; here it controls the
+                            // center-to-center distance of the note columns.
+                            const noteStyleItem = runChars.find(item => hasHorizontalStyleSpacing(getItemStyle(item)));
+                            const noteHorizontalRatio = noteStyleItem
+                                ? Number(getItemStyle(noteStyleItem)?.hCharSpacing)
+                                : NaN;
+                            const noteColumnDistance = Number.isFinite(noteHorizontalRatio) && noteHorizontalRatio > 0
+                                ? noteF * noteHorizontalRatio
+                                : noteF + noteSpacing;
+                            const centerRight = colW / 2 + noteColumnDistance / 2;
+                            const centerLeft = colW / 2 - noteColumnDistance / 2;
                             let noteIdx = 0, noteContinuationIndent = 0;
                             let isFirstNoteColumn = true;
                             const noteHangingIndent = run.hangingIndentCount || 0;
@@ -2985,7 +3142,7 @@ class LayoutEngine {
                                             continue;
                                         }
                                         const isGridSpace = item.c === '@';
-                                        let m = isGridSpace ? null : this.getBodyGridMetrics(this.getPunctMetrics(item.c, itemF, 0.25, itemFont, itemSpacing));
+                                        let m = isGridSpace ? null : getSmallMetrics(item);
                                         let testY = isGridSpace ? y + this.gridStep : Math.max(this.getLayerTop(), y + m.preY) + m.advanceY;
                                         if ((isGridSpace ? y + this.gridCellHeight : Math.max(this.getLayerTop(), y + m.preY) + m.cellHeight) > this.getLayerBottom() + this.layoutTolerance && !PUNCT_RULES.FORBIDDEN_START.test(item.c)) break;
                                         y = testY; hasContent = true; if (!PUNCT_RULES.CORNER.test(item.c)) count++; i++;
@@ -3031,7 +3188,7 @@ class LayoutEngine {
                                             return;
                                         }
 
-                                        const m = this.getBodyGridMetrics(this.getPunctMetrics(item.c, itemF, 0.25, itemFont, itemSpacing));
+                                        const m = getSmallMetrics(item);
                                         let charStartY = Math.max(this.getLayerTop(), curY + m.preY);
                                         curY = charStartY;
 
@@ -3081,7 +3238,7 @@ class LayoutEngine {
                                     return;
                                 }
 
-                                const m = this.getBodyGridMetrics(this.getPunctMetrics(item.c, itemF, 0.25, itemFont, itemSpacing));
+                                const m = getSmallMetrics(item);
                                 let charStartY = Math.max(this.getLayerTop(), this.cursor.y + m.preY);
                                 this.cursor.y = charStartY;
 
@@ -3113,14 +3270,26 @@ class LayoutEngine {
                     } else {
                         let lineXOffset = colW - (colW - F) / 2 + 2;
                         let ungridStyleActive = !!styleState.gridBreakPending;
-                        let horizontalStyleFlow = null;
                         let mergedStyleFlow = null;
-                        const getGridTop = () => sectionOverflowClip ? sectionContentTopY : this.getLayerTop();
                         const getGridBottom = () => sectionOverflowClip ? sectionContentBottomY : this.getLayerBottom();
+                        const getFlowGridTop = () => {
+                            // The grid origin is the actual start of the
+                            // current column. Using the layer top here loses
+                            // both paragraph and hanging indents when the
+                            // column is compressed for punctuation avoidance.
+                            if (sectionOverflowClip) {
+                                return sectionContentTopY + sectionExtraIndentH + (this.isParagraphFirstColumn ? 0 : (this.currentContinuationIndentH || 0));
+                            }
+                            return this.getLayerTop() + this.getCurrentParagraphIndentH();
+                        };
+                        const getGridTop = getFlowGridTop;
                         const getRemainingGridCells = () => {
-                            const drawable = getGridBottom() - this.cursor.y;
+                            if (gridFlowStep <= 0) return 0;
+                            const origin = getFlowGridTop();
+                            const cursorY = Math.max(this.cursor.y, origin);
+                            const drawable = getGridBottom() - cursorY;
                             if (drawable + this.layoutTolerance < this.gridCellHeight) return 0;
-                            return Math.floor((drawable - this.gridCellHeight + this.layoutTolerance) / this.gridStep) + 1;
+                            return Math.floor((drawable - this.gridCellHeight + this.layoutTolerance) / gridFlowStep) + 1;
                         };
                         const moveToNextGridColumn = () => {
                             closeProperLine();
@@ -3128,7 +3297,9 @@ class LayoutEngine {
                                 if (mergedStyleFlow) {
                                     if (mergedStyleFlow.columnIndex + 1 >= mergedStyleFlow.maxColumns) return false;
                                     mergedStyleFlow.columnIndex++;
-                                    this.cursor.y = sectionContentTopY;
+                                    this.isParagraphFirstColumn = false;
+                                    this.cursor.y = getFlowGridTop();
+                                    gridFlowStep = this.gridStep;
                                     return true;
                                 }
                                 if (!moveTextWithinSectionSpan()) return false;
@@ -3145,7 +3316,7 @@ class LayoutEngine {
                             const gridTop = getGridTop();
                             const gridBottom = getGridBottom();
                             const relativeY = Math.max(0, this.cursor.y - gridTop);
-                            const nextGridY = gridTop + Math.ceil((relativeY - 0.0001) / this.gridStep) * this.gridStep;
+                            const nextGridY = gridTop + Math.ceil((relativeY - 0.0001) / gridFlowStep) * gridFlowStep;
 
                             if (nextGridY + this.gridCellHeight > gridBottom + this.layoutTolerance) {
                                 if (!moveToNextGridColumn()) return false;
@@ -3157,18 +3328,48 @@ class LayoutEngine {
                             return true;
                         };
                         const getMergedStyleFlow = (item, itemStyle) => {
-                            const rawSpacing = Number(itemStyle?.hCharSpacing);
-                            if (!sectionOverflowClip || !sectionMergeRef || !Number.isFinite(rawSpacing) || rawSpacing <= 0) {
+                            // A style's horizontal/vertical alignment belongs
+                            // to a bounded merged-cell flow.  Previously a
+                            // flow was created only when hCharSpacing was
+                            // present, so choosing a non-default alignment
+                            // alone had no observable effect.  Use the
+                            // physical column width as the default step; an
+                            // explicit hCharSpacing still replaces it for the
+                            // horizontal arrangement.
+                            if (!sectionOverflowClip || !sectionMergeRef || !itemStyle) {
                                 mergedStyleFlow = null;
                                 return null;
                             }
 
-                            const step = F * rawSpacing;
+                            const rawSpacing = Number(itemStyle.hCharSpacing);
+                            const hasHorizontalSpacing = Number.isFinite(rawSpacing) && rawSpacing > 0;
+                            const needsAlignmentFlow = itemStyle.horizontalAlign !== 'center' || itemStyle.verticalAlign !== 'center';
+                            // A plain color/font style must keep the normal
+                            // balancing quotas of a split table.  The default
+                            // center/center alignment is already provided by
+                            // the merge centering pass, so only an explicit
+                            // horizontal spacing or a non-default alignment
+                            // opts that run into the virtual style flow.
+                            if (!hasHorizontalSpacing && !needsAlignmentFlow) {
+                                mergedStyleFlow = null;
+                                return null;
+                            }
                             const baseGeo = this.getColGeometry(sectionBaseCol);
                             const lastGeo = this.getColGeometry(sectionBaseCol + sectionSpan - 1);
+                            const step = hasHorizontalSpacing
+                                ? F * rawSpacing
+                                : baseGeo.colW;
                             const startCenterX = baseGeo.baseX + baseGeo.colW / 2;
                             const minCenterX = lastGeo.baseX + F / 2;
-                            const maxColumns = Math.max(1, Math.floor((startCenterX - minCenterX + 0.001) / step) + 1);
+                            // With the physical column step there is exactly
+                            // one style-flow slot per merged column.  Do not
+                            // derive that count from glyph width (which would
+                            // under-count whenever a column is wider than the
+                            // font).  Explicit hCharSpacing keeps the packed
+                            // width calculation used by the horizontal flow.
+                            const maxColumns = hasHorizontalSpacing
+                                ? Math.max(1, Math.floor((startCenterX - minCenterX + 0.001) / step) + 1)
+                                : Math.max(1, sectionSpan);
                             const styleKey = String(item?.styleId || 'inline');
                             if (!mergedStyleFlow || mergedStyleFlow.styleKey !== styleKey || Math.abs(mergedStyleFlow.step - step) > 0.001) {
                                 mergedStyleFlow = {
@@ -3185,39 +3386,107 @@ class LayoutEngine {
                         const getCustomFlowCenterX = (item, itemStyle) => {
                             const mergedFlow = getMergedStyleFlow(item, itemStyle);
                             if (mergedFlow) return mergedFlow.startCenterX - mergedFlow.columnIndex * mergedFlow.step;
-
-                            if (itemStyle?.hCharSpacing === null || itemStyle?.hCharSpacing === undefined || sectionMergeRef) {
-                                horizontalStyleFlow = null;
-                                return null;
-                            }
-
-                            const geo = this.getColGeometry(this.absoluteCol);
-                            const pageKey = `${this.cursor.side}:${this.cursor.layer}`;
-                            if (!horizontalStyleFlow || horizontalStyleFlow.styleId !== item.styleId || horizontalStyleFlow.pageKey !== pageKey) {
-                                horizontalStyleFlow = {
-                                    styleId: item.styleId,
-                                    pageKey,
-                                    startCol: this.absoluteCol,
-                                    startCenterX: geo.baseX + geo.colW / 2
-                                };
-                            }
-                            const columnDistance = this.absoluteCol - horizontalStyleFlow.startCol;
-                            return horizontalStyleFlow.startCenterX - columnDistance * F * itemStyle.hCharSpacing;
+                            // hCharSpacing is deliberately ignored by ordinary
+                            // one-character-per-grid body text.  It is consumed
+                            // only by the merged flow above (and by the
+                            // dedicated double-column small-note layout).
+                            return null;
                         };
                         const forceNextGridColumnWithIndent = () => {
-                            this.currentIndentH += this.gridStep;
+                            this.currentIndentH += gridFlowStep;
+                            if (sectionOverflowClip) sectionExtraIndentH += gridFlowStep;
                             if (!moveToNextGridColumn()) return false;
                             return true;
                         };
+                        // Return the complete forbidden-start run after the
+                        // current item, including punctuation at the start of
+                        // adjacent style/variable runs. This keeps the
+                        // decision independent of parser run boundaries.
                         const getFollowingForbiddenStartCount = (startIdx) => {
+                            if (!this.config.format.punctAvoidHeadTail) return 0;
                             let count = 0;
                             for (let i = startIdx; i < runChars.length; i++) {
+                                if (runChars[i].isStyleLineBreak) return count;
                                 const nextChar = runChars[i].c;
-                                if (this.config.format.onlyPeriod && !this.hasForcedCornerAdvance() && /^[，。、,\.．！?？!;；:：]$/.test(nextChar)) break;
-                                if (!PUNCT_RULES.FORBIDDEN_START.test(nextChar)) break;
+                                if (isZeroAdvancePunctuation(nextChar)) continue;
+                                if (this.config.format.onlyPeriod && !this.hasForcedCornerAdvance() && /^[，。、,\.．！?？!;；:：]$/.test(nextChar)) return count;
+                                if (!PUNCT_RULES.FORBIDDEN_START.test(nextChar)) return count;
                                 count++;
                             }
-                            return count;
+                            return count + nextRunForbiddenPrefix;
+                        };
+                        const squeezeGridColumnForTrailingPunctuation = (cellsNeeded) => {
+                            if (!this.config.format.punctAvoidHeadTail || cellsNeeded <= 0 || gridFlowStep <= 0) return false;
+                            const gridTop = getFlowGridTop();
+                            const gridBottom = getGridBottom();
+                            const maxStartY = gridBottom - this.gridCellHeight;
+                            const currentSlot = Math.max(0, (this.cursor.y - gridTop) / gridFlowStep);
+                            const lastRequiredSlot = currentSlot + cellsNeeded - 1;
+                            if (lastRequiredSlot <= 0 || maxStartY <= gridTop) return false;
+
+                            const squeezedStep = (maxStartY - gridTop) / lastRequiredSlot;
+                            if (!Number.isFinite(squeezedStep) || squeezedStep <= 0 || squeezedStep >= gridFlowStep - 0.0001) return false;
+
+                            const scale = squeezedStep / gridFlowStep;
+                            const remapY = y => gridTop + (y - gridTop) * scale;
+                            for (let index = startState.textIdx; index < this.output.texts.length; index++) {
+                                const text = this.output.texts[index];
+                                if (
+                                    text.col === this.absoluteCol &&
+                                    text.sectionIdx === currentSectionIndex &&
+                                    !text.styleBreaksGrid &&
+                                    Number.isFinite(text.y) &&
+                                    text.y >= gridTop - this.layoutTolerance &&
+                                    text.y <= this.cursor.y + this.layoutTolerance
+                                ) text.y = remapY(text.y);
+                            }
+                            for (let index = startState.lineIdx; index < this.output.lines.length; index++) {
+                                const line = this.output.lines[index];
+                                if (line.col !== this.absoluteCol || line.sectionIdx !== currentSectionIndex || line.textType !== 'normal') continue;
+                                line.startY = remapY(line.startY);
+                                line.endY = remapY(line.endY);
+                            }
+                            if (activeProperLine?.col === this.absoluteCol && activeProperLine.sectionIdx === currentSectionIndex) {
+                                activeProperLine.startY = remapY(activeProperLine.startY);
+                                activeProperLine.endY = remapY(activeProperLine.endY);
+                            }
+
+                            this.cursor.y = remapY(this.cursor.y);
+                            gridFlowStep = squeezedStep;
+                            return true;
+                        };
+                        const hasGridContentInCurrentColumn = () => {
+                            const origin = getFlowGridTop();
+                            return this.output.texts.slice(startState.textIdx).some(text =>
+                                text.col === this.absoluteCol &&
+                                text.sectionIdx === currentSectionIndex &&
+                                !text.styleBreaksGrid &&
+                                text.char !== '' &&
+                                Number.isFinite(text.y) &&
+                                text.y >= origin - this.layoutTolerance
+                            );
+                        };
+                        const prepareGridPlacement = (itemIdx, char, options = {}) => {
+                            const { styleBreaksGrid = false, noGridAdvance = false, baseCells = 1 } = options;
+                            if (styleBreaksGrid || noGridAdvance) return { ok: true, trailingForbidden: 0, squeezed: false };
+
+                            const trailingForbidden = getFollowingForbiddenStartCount(itemIdx + 1);
+                            const reservedCells = this.config.format.punctAvoidHeadTail ? trailingForbidden : 0;
+                            const cellsNeeded = Math.max(0, baseCells + reservedCells);
+                            if (getRemainingGridCells() >= cellsNeeded) {
+                                return { ok: true, trailingForbidden, squeezed: false };
+                            }
+
+                            // Compression is only meaningful after the column
+                            // has content. At the true column origin, move to
+                            // the next column when even the first cell cannot
+                            // fit, preserving normal grid flow.
+                            const currentForbiddenStart = PUNCT_RULES.FORBIDDEN_START.test(String(char || ''));
+                            if ((trailingForbidden > 0 || currentForbiddenStart) && hasGridContentInCurrentColumn() && this.cursor.y > getFlowGridTop() + 0.001 && squeezeGridColumnForTrailingPunctuation(cellsNeeded)) {
+                                return { ok: true, trailingForbidden, squeezed: true };
+                            }
+                            if (!moveToNextGridColumn()) return { ok: false, trailingForbidden, squeezed: false };
+                            return { ok: true, trailingForbidden, squeezed: false, moved: true };
                         };
                         const advanceFlowSpace = (advance, itemF, itemSpacing, unit) => {
                             if (sectionOverflowClip) {
@@ -3249,7 +3518,7 @@ class LayoutEngine {
                             const itemF = getStyledSize(item, F);
                             const itemSpacing = getStyledSpacing(item, this.actualSpacing);
                             const itemFont = getStyledFont(item, this.config.fontsObj?.mainF);
-                            const styleBreaksGrid = hasExplicitStyleSpacing(itemStyle);
+                            const styleBreaksGrid = hasVerticalStyleSpacing(itemStyle);
                             getMergedStyleFlow(item, itemStyle);
                             if (!styleBreaksGrid && (ungridStyleActive || prevTextObj?.styleBreaksGrid)) {
                                 if (!snapToNextGridAfterStyle()) return;
@@ -3290,11 +3559,8 @@ class LayoutEngine {
                                     styleState.gridBreakPending = true;
                                     return;
                                 }
-                                const cellsNeeded = 1 + getFollowingForbiddenStartCount(itemIdx + 1);
-                                if (getRemainingGridCells() < cellsNeeded && this.cursor.y > getGridTop() + 0.001) {
-                                    if (!moveToNextGridColumn()) return;
-                                }
-                                advanceFlowSpace(this.gridStep, itemF, itemSpacing, 1);
+                                if (!prepareGridPlacement(itemIdx, char, { baseCells: 1 }).ok) return;
+                                advanceFlowSpace(gridFlowStep, itemF, itemSpacing, 1);
                                 return;
                             }
                         if (char === '︹') {
@@ -3337,18 +3603,28 @@ class LayoutEngine {
 
                             const rawMetrics = this.getPunctMetrics(char, itemF, 1.0, itemFont, itemSpacing);
                             const m = this.getBodyGridMetrics(rawMetrics, styleBreaksGrid);
+                            const noGridAdvance = !!m.noGridAdvance;
 
-                            const trailingForbidden = getFollowingForbiddenStartCount(itemIdx + 1);
-                            const cellsNeeded = Math.max(
-                                1 + trailingForbidden,
-                                PUNCT_RULES.OPEN_BRACKETS.test(char) ? 2 : 1
-                            );
-                            if (!styleBreaksGrid && getRemainingGridCells() < cellsNeeded && this.cursor.y > getGridTop() + 0.001) {
-                                if (!moveToNextGridColumn()) return;
+                            const placement = prepareGridPlacement(itemIdx, char, {
+                                styleBreaksGrid,
+                                noGridAdvance,
+                                baseCells: this.config.format.punctAvoidHeadTail && PUNCT_RULES.OPEN_BRACKETS.test(char) ? 2 : 1
+                            });
+                            if (!placement.ok) return;
+                            if (!noGridAdvance && !styleBreaksGrid && !m.breaksGrid) m.advanceY = gridFlowStep;
+
+                            const flowCursorY = this.cursor.y;
+                            let charStartY = Math.max(getGridTop(), flowCursorY + m.preY);
+                            if (noGridAdvance) {
+                                // A zero-advance mark is painted in the last
+                                // available cell when the flow cursor has
+                                // already reached the section bottom. It does
+                                // not create a new row or leak into the next
+                                // split section.
+                                const lastCellTop = Math.max(getGridTop(), getGridBottom() - this.gridCellHeight);
+                                charStartY = Math.min(charStartY, lastCellTop);
                             }
-
-                            let charStartY = Math.max(getGridTop(), this.cursor.y + m.preY);
-                            this.cursor.y = charStartY;
+                            this.cursor.y = noGridAdvance ? flowCursorY : charStartY;
 
                             const localColIdx = Math.max(0, Math.min(sectionTextColsLimit - 1, this.absoluteCol - sectionBaseCol));
                             const layoutUnit = getLayoutUnit(char);
@@ -3360,14 +3636,15 @@ class LayoutEngine {
                                     this.cursor.y = charStartY;
                                 } else if (sectionOverflowClip) return;
                             }
-                            if (!sectionAutoHeight && sectionOverflowClip && this.cursor.y + (m.cellHeight || itemF) > sectionContentBottomY + this.layoutTolerance) {
+                            const renderCellHeight = noGridAdvance ? 0 : (m.cellHeight || itemF);
+                            if (!noGridAdvance && !sectionAutoHeight && sectionOverflowClip && this.cursor.y + renderCellHeight > sectionContentBottomY + this.layoutTolerance) {
                                 if (moveToNextGridColumn()) {
                                     const movedGeo = this.getColGeometry(this.absoluteCol);
                                     lineXOffset = movedGeo.colW - (movedGeo.colW - itemF) / 2 + 2;
                                     charStartY = Math.max(sectionContentTopY, this.cursor.y + m.preY);
                                     this.cursor.y = charStartY;
                                 } else return;
-                            } else if (!sectionOverflowClip && this.cursor.y + (m.cellHeight || itemF) > this.getLayerBottom() + this.layoutTolerance) {
+                            } else if (!noGridAdvance && !sectionOverflowClip && this.cursor.y + renderCellHeight > this.getLayerBottom() + this.layoutTolerance) {
                                 if (!moveToNextGridColumn()) return;
                                 charStartY = Math.max(this.getLayerTop(), this.cursor.y + m.preY);
                                 this.cursor.y = charStartY;
@@ -3376,9 +3653,10 @@ class LayoutEngine {
                             const hCharSpacing = itemStyle?.hCharSpacing ?? null;
                             const flowCenterX = getCustomFlowCenterX(item, itemStyle);
                             const mergedFlowId = mergedStyleFlow?.id || null;
+                            const renderY = noGridAdvance ? charStartY : this.cursor.y;
 
                               let currentTextObj = applyTextStyle({
-                                col: this.absoluteCol, y: this.cursor.y, char, size: m ? m.renderSize : itemF,
+                                col: this.absoluteCol, y: renderY, char, size: m ? m.renderSize : itemF,
                                 type: (m.isCorner || m.isRot || m.isRot90 || m.isCen) ? 'punctuation' : (run.type || 'normal'),
                                 isYinke: item.isYinke, fontName: itemStyle?.fontName || '', hCharSpacing: hCharSpacing,
                                 flowCenterX, styleBreaksGrid,
@@ -3397,7 +3675,7 @@ class LayoutEngine {
                             const placedLocalColIdx = Math.max(0, Math.min(sectionTextColsLimit - 1, this.absoluteCol - sectionBaseCol));
                             sectionTextColCounts[placedLocalColIdx] += layoutUnit;
 
-                            if (item.isProper) updateProperLine(charStartY, this.cursor.y + m.advanceY, this.absoluteCol, currentSectionIndex, lineXOffset, 'normal', hCharSpacing, sectionMergeRef, flowCenterX, itemF / 2 + 2);
+                            if (item.isProper) updateProperLine(renderY, renderY + m.advanceY, this.absoluteCol, currentSectionIndex, lineXOffset, 'normal', hCharSpacing, sectionMergeRef, flowCenterX, itemF / 2 + 2);
                             else closeProperLine();
 
                             this.cursor.y += m.advanceY;
@@ -3410,11 +3688,6 @@ class LayoutEngine {
                     }
                 }
                 finalizeSectionTextCentering();
-                const flowEndKey = `${sIdx}:${this.absoluteCol}`;
-                sectionFlowEnds.set(
-                    flowEndKey,
-                    Math.max(sectionFlowEnds.get(flowEndKey) ?? -Infinity, this.cursor.y)
-                );
                 if (para.suppressSectionLines) {
                     const nextSegmentCol = this.cursor.y + F > this.getLayerBottom() + this.layoutTolerance
                         ? this.absoluteCol + 1
@@ -3466,8 +3739,11 @@ class LayoutEngine {
                         }
                         if (items.texts.length === 0 && items.images.length === 0) continue;
 
-                        const flowEndY = sectionFlowEnds.get(`${sIdx}:${col}`);
-                        if (Number.isFinite(flowEndY)) maxY = Math.max(maxY, flowEndY);
+                        // Text/image bounds already describe the painted
+                        // content. The flow cursor is an advance position
+                        // (one grid step past the last glyph), so including it
+                        // here makes the final forced-break column appear
+                        // slightly higher than sibling columns when centered.
 
                         const side = Math.floor(col / this.config.page.cols);
                         const halfSplitY = this.getHalfSplitY(side);
@@ -3615,6 +3891,7 @@ class LayoutEngine {
                     if (
                         last &&
                         Math.floor(last.startCol / this.frame.colsPerSpread) === Math.floor(line.startCol / this.frame.colsPerSpread) &&
+                        Math.floor(last.startCol / this.config.page.cols) === Math.floor(line.startCol / this.config.page.cols) &&
                         Math.abs(last.y - line.y) < 0.01 &&
                         line.startCol <= last.startCol + last.span
                     ) {
