@@ -8193,7 +8193,7 @@
 
           const csInput = FormBuilder.number(style.charSpacing ?? '', { step: 0.1, action: 'change-style', field: 'charSpacing' });
           csInput.className = 'form-input-gu w-full px-2 py-1 text-xs';
-          csInput.placeholder = '字距倍数'; csInput.title = '纵向字距倍数(如1.2)';
+          csInput.placeholder = '字距倍数'; csInput.title = '纵向字距倍数（留空默认1，或填写如1.2）';
           Utils.tag(csInput, id);
           card.appendChild(FormBuilder.rowWith('纵距', csInput));
 

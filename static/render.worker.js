@@ -2286,16 +2286,24 @@ class LayoutEngine {
         };
         const getStyledSpacing = (item, fallbackSpacing) => {
             const style = getItemStyle(item);
-            return style?.charSpacing !== null && style?.charSpacing !== undefined ? (style.charSpacing - 1) * (style.fontSize || F) : fallbackSpacing;
+            if (!style) return fallbackSpacing;
+            // Styled text has its own vertical rhythm.  When no explicit
+            // vertical multiplier is configured, the default is 1x the
+            // effective glyph size (zero extra spacing), rather than the
+            // body grid's advance based on the main font size.
+            return style.charSpacing !== null && style.charSpacing !== undefined
+                ? (style.charSpacing - 1) * (style.fontSize || F)
+                : 0;
         };
         // Vertical and horizontal style spacing serve different layout
         // systems. `charSpacing` changes the vertical advance of glyphs;
         // `hCharSpacing` is only consumed by horizontal arrangements (merged
         // style flows and double-column small notes). A horizontal value must
         // never make ordinary body text leave the grid.
-        const hasVerticalStyleSpacing = style => style && (
-            style.charSpacing !== null && style.charSpacing !== undefined
-        );
+        // Every styled glyph uses its own vertical advance.  Explicit
+        // charSpacing changes that advance; an omitted value means the
+        // default multiplier 1 (one effective font size).
+        const hasVerticalStyleSpacing = style => !!style;
         const hasHorizontalStyleSpacing = style => style && (
             style.hCharSpacing !== null && style.hCharSpacing !== undefined
         );
