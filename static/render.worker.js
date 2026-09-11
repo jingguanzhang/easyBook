@@ -456,9 +456,9 @@ class TextParser {
             protectSyntax(/<IMG:[^>]*>/gi);
             protectSyntax(/\\[^\\]*\\/g);
             protectSyntax(/\|([^|]*)\|/g, (match, body) => `${guardSyntax('|')}${body}${guardSyntax('|')}`);
-            protectSyntax(/>([^<]*)</g, (match, body) => `${guardSyntax('>')}${body}${guardSyntax('<')}`);
-            protectSyntax(/<([^<]*)</g, (match, body) => `${guardSyntax('<')}${body}${guardSyntax('<')}`);
-            protectSyntax(/>([^>]*)>/g, (match, body) => `${guardSyntax('>')}${body}${guardSyntax('>')}`);
+            protectSyntax(/>([^<>]*)</g, (match, body) => `${guardSyntax('>')}${body}${guardSyntax('<')}`);
+            protectSyntax(/<([^<>]*)</g, (match, body) => `${guardSyntax('<')}${body}${guardSyntax('<')}`);
+            protectSyntax(/>([^<>]*)>/g, (match, body) => `${guardSyntax('>')}${body}${guardSyntax('>')}`);
             protectSyntax(/\/([^/]*)\//g, (match, body) => `${guardSyntax('/')}${body}${guardSyntax('/')}`);
             protectSyntax(/(?:^|\n)[#$§&+\-:%~`*@^]+/g);
             protectSyntax(/[!！]?[+\-:]?[=≈≡]+&*[+\-:]?/g);
@@ -674,9 +674,9 @@ class TextParser {
             /^\.([^.]*)\./,
             /^,([^,]*),/,
             /^\|([^|]*)\|/,
-            /^>([^<]*)</,
-            /^<([^<]*)</,
-            /^>([^>]*)>/,
+            /^>([^<>]*)</,
+            /^<([^<>]*)</,
+            /^>([^<>]*)>/,
             /^\/([^/]*)\//
         ];
         let hasWrapper = false;
@@ -777,9 +777,9 @@ class TextParser {
         const guardInlineMarkerDelimiters = (open, body, close) =>
             `${guardPunctuationMarker(open)}${body}${guardPunctuationMarker(close)}`;
 
-        text = text.replace(/>([^<]*)</g, (match, body) => guardInlineMarkerDelimiters('>', body, '<'));
-        text = text.replace(/<([^<]*)</g, (match, body) => guardInlineMarkerDelimiters('<', body, '<'));
-        text = text.replace(/>([^>]*)>/g, (match, body) => guardInlineMarkerDelimiters('>', body, '>'));
+        text = text.replace(/>([^<>]*)</g, (match, body) => guardInlineMarkerDelimiters('>', body, '<'));
+        text = text.replace(/<([^<>]*)</g, (match, body) => guardInlineMarkerDelimiters('<', body, '<'));
+        text = text.replace(/>([^<>]*)>/g, (match, body) => guardInlineMarkerDelimiters('>', body, '>'));
         text = text.replace(/;/g, () => guardPunctuationMarker(';'));
         text = text.replace(/^([#$§&+\-:%~`*]+)/, match =>
             [...match].map(char => char === ':' ? guardPunctuationMarker(':') : char).join(''));
@@ -816,7 +816,7 @@ class TextParser {
         let halfLowerRatio = 1;
 
         let runs = [], lastIdx = 0, match;
-        const runRegex = /(\|[^|]*\||>[^<]*<|<[^<]*<|>[^>]*>|\/[^/]*\/|[!！]?[+\-:]?[=≈≡]+&*[+\-:]?|-(?=[^\s])|;|\uE004\d+\uE005|\uE002\d+\uE003)/g;
+        const runRegex = /(\|[^|]*\||>[^<>]*<|<[^<>]*<|>[^<>]*>|\/[^/]*\/|[!！]?[+\-:]?[=≈≡]+&*[+\-:]?|-(?=[^\s])|;|\uE004\d+\uE005|\uE002\d+\uE003)/g;
         runRegex.lastIndex = 0;
 
         while ((match = runRegex.exec(text)) !== null) {
