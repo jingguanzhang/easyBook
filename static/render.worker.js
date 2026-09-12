@@ -4322,10 +4322,50 @@ class PDFRenderer {
             }
         };
 
+        // 单页为纯白全屏图时：另一页的外/内框只画到版心边线为止（三边开口框），
+        // 靠内一侧不画外边线，避免框线穿过版心区域、与版心元素重叠。
+        const drawOpenRects = (isRightPage) => {
+            // 横线一直延伸到贴近全屏图那一侧的版心边线，保证版心区域上下闭合；
+            // 靠内一侧不画竖外边线，仅由后续的版心边线（内框线宽）收口。
+            const farEdgeX = isRightPage ? cx : cx + cw;
+            const oBottom = config.page.margin.b, oTop = config.page.margin.b + frameH;
+            const oOuterX = isRightPage ? config.page.spreadW - config.page.margin.r : config.page.margin.l;
+            const line = (x1, y1, x2, y2, t) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: t, color: colors.line });
+            if (oW > 0) {
+                const half = oW / 2;
+                line(farEdgeX, oBottom, oOuterX, oBottom, oW);
+                line(farEdgeX, oTop, oOuterX, oTop, oW);
+                line(oOuterX, oBottom - half, oOuterX, oTop + half, oW);
+                // 靠内一侧（紧邻全屏图的版心边线处）不绘制竖外边线
+            }
+            if (iW > 0) {
+                const iOuterX = isRightPage ? oOuterX - offset : oOuterX + offset;
+                const half = iW / 2;
+                line(farEdgeX, innerY, iOuterX, innerY, iW);
+                line(farEdgeX, innerTopY, iOuterX, innerTopY, iW);
+                line(iOuterX, innerY - half, iOuterX, innerTopY + half, iW);
+            }
+        };
+
         if (typeL !== 'full-blank' && typeR !== 'full-blank') drawRects(config.page.margin.l, unifiedW);
-        else {
-            if (typeR !== 'full-blank') drawRects(cx, wHalf);
-            if (typeL !== 'full-blank') drawRects(config.page.margin.l, wHalf);
+        else if (typeL === 'full-blank' && typeR === 'full-blank') {
+            // 两侧都是纯白全屏图：仅在版心区域（cx ~ cx + cw）绘制上下的外框、内框横线，使版心闭合
+            const oBottom = config.page.margin.b, oTop = config.page.margin.b + frameH;
+            const line = (x1, y1, x2, y2, t) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: t, color: colors.line });
+            // 起止点各向外延伸半个自身线宽，确保与两侧版心竖边线搭接闭合
+            if (oW > 0) {
+                const h = oW / 2;
+                line(cx - h, oBottom, cx + cw + h, oBottom, oW);
+                line(cx - h, oTop, cx + cw + h, oTop, oW);
+            }
+            if (iW > 0) {
+                const h = iW / 2;
+                line(cx - h, innerY, cx + cw + h, innerY, iW);
+                line(cx - h, innerTopY, cx + cw + h, innerTopY, iW);
+            }
+        } else {
+            if (typeR !== 'full-blank') drawOpenRects(true);
+            if (typeL !== 'full-blank') drawOpenRects(false);
         }
 
         if (iW <= 0) return;
@@ -4410,6 +4450,8 @@ class PDFRenderer {
     static async drawCenterElements(page, config, colors, cx, cw, spreadIdx, typeR, typeL, layoutData, mainF, doc, cache) {
         const elements = config.page.centerElements || [];
         if (!elements.length) return;
+        // 版心宽度为 0（或无效）时没有版心区域，不绘制任何版心元素
+        if (!(Number(cw) > 0)) return;
         const offset = config.page.frameOffset;
         const innerY = config.page.margin.b + offset;
         const innerTopY = config.page.h - config.page.margin.t - offset;
@@ -5075,8 +5117,24 @@ class PDFRenderer {
             const contentW = sideOff === 0 ? cx - config.page.margin.r : cx - config.page.margin.l, bX = sideOff === 0 ? cx + cw : config.page.margin.l;
 
             if (sideType === 'full-blank') {
-                const scale = Math.min((contentW - 60) / embImg.width, (contentH - 60) / embImg.height);
-                this.drawContentImage(page, embImg, { x: bX + (contentW - embImg.width * scale) / 2, y: contentY + (contentH - embImg.height * scale) / 2, width: embImg.width * scale, height: embImg.height * scale }, config);
+                // 全页图：不保持比例，直接拉伸填满。
+                // 上下：与外边框上下位置对齐，并各向外扩半个外边框线宽；
+                // 左右：靠外一侧从外边框开始，靠内一侧到版心边线结束，整体向外侧平移半个外边框线宽。
+                const halfOuter = Math.max(0, Number(config.page.outerLineW) || 0) / 2;
+                const outerBottomY = config.page.margin.b - halfOuter;
+                const outerH = config.page.h - config.page.margin.t - config.page.margin.b + halfOuter * 2;
+                // sideOff 0 = 右页：外侧为右外边框，内侧为版心右边线（cx + cw），整体右移半个线宽
+                // sideOff 1 = 左页：外侧为左外边框，内侧为版心左边线（cx），整体左移半个线宽
+                // 靠内一侧贴到版心边线（内框线宽）的外沿，靠外一侧贴到外边框的外沿
+                const halfInner = Math.max(0, Number(config.page.innerLineW) || 0) / 2;
+                const innerEdgeX = sideOff === 0 ? cx + cw + halfInner : cx - halfInner;
+                const outerEdgeX = sideOff === 0 ? config.page.spreadW - config.page.margin.r + halfOuter : config.page.margin.l - halfOuter;
+                const imgX = Math.min(innerEdgeX, outerEdgeX);
+                const imgW = Math.abs(outerEdgeX - innerEdgeX);
+                this.drawContentImage(page, embImg, {
+                    x: imgX, y: outerBottomY,
+                    width: Math.max(1, imgW), height: Math.max(1, outerH)
+                }, config);
             } else if (sideType === 'framed-blank') {
                 const offset = config.page.frameOffset;
                 const innerY = config.page.margin.b + offset, frameH = config.page.h - config.page.margin.t - config.page.margin.b - offset * 2;
