@@ -4,6 +4,13 @@ importScripts('./fontkit.umd.min.js');
 const { PDFDocument, rgb, StandardFonts, degrees } = PDFLib;
 
 const MM_TO_PT = 72 / 25.4;
+// 单页框架：左右页版框靠内一侧相对版心边线（版心为 0 时为中心线）额外内缩的距离
+// = 框距 + frameOffset（外线中心到内线中心），使内框内沿再向内退 offset，与外侧对称
+function getSingleFrameInset(config) {
+    if (!config?.page?.singleFrame) return 0;
+    const gap = Math.max(0, Number(config.page.singleFrameGap) || 0);
+    return gap + (Number(config.page.frameOffset) || 0);
+}
 const BODY_VARIABLE_IDS = Object.freeze({
     title: 'a', book: 'b', author: 'c', tanghao: 'd', volume: 'e', vol_name: 'f',
     vol_num: 'g', vol: 'h', page_num: 'i', page: 'j', pageL: 'k', pageR: 'l'
@@ -1866,13 +1873,14 @@ class LayoutEngine {
             gridRows = N;
         }
         const cx = config.page.w;
+        const sfInset = getSingleFrameInset(config);
         this.frame = {
             top: rawTop + deltaY / 2, bottom: rawBottom - deltaY / 2, mid: (rawTop + rawBottom) / 2,
-            colWRight: (cx - config.page.margin.r - offset) / config.page.cols,
-            colWLeft: (cx - config.page.margin.l - offset) / config.page.cols,
+            colWRight: (cx - config.page.margin.r - offset - sfInset) / config.page.cols,
+            colWLeft: (cx - config.page.margin.l - offset - sfInset) / config.page.cols,
             colsPerSpread: config.page.cols * 2,
             rightBlockRightEdge: config.page.spreadW - config.page.margin.r - offset,
-            leftBlockRightEdge: cx
+            leftBlockRightEdge: cx - sfInset
         };
         this.actualSpacing = spacing;
         this.gridRows = gridRows;
@@ -4008,7 +4016,13 @@ class PDFRenderer {
             if (typeR === 'full-blank' && typeL === 'full-blank' && !layoutData.sideImages[s * 2] && !layoutData.sideImages[s * 2 + 1] && !hasSpreadOverlays) continue;
 
             this.drawFramework(page, config, colors, typeR, typeL, 0, s, layoutData, 0);
-            await this.drawCenterElements(page, config, colors, cx, cw, s, typeR, typeL, layoutData, mainF, doc, docImageCache);
+            if (config.page.singleFrame) {
+                // 单页框架：版心自带内外框，版心元素绘制在版心内框以内（水平方向内缩 offset）
+                const cOff = config.page.frameOffset;
+                await this.drawCenterElements(page, config, colors, cx + cOff, Math.max(0, cw - cOff * 2), s, typeR, typeL, layoutData, mainF, doc, docImageCache);
+            } else {
+                await this.drawCenterElements(page, config, colors, cx, cw, s, typeR, typeL, layoutData, mainF, doc, docImageCache);
+            }
 
             if (layoutData.specialSides) {
                 if (layoutData.specialSides[s * 2]) await this.drawSpecialSide(page, config, colors, fonts, layoutData.specialSides[s * 2], 0, doc, docImageCache);
@@ -4312,6 +4326,8 @@ class PDFRenderer {
         const frameH = config.page.h - config.page.margin.t - config.page.margin.b, unifiedW = config.page.spreadW - config.page.margin.l - config.page.margin.r;
         const innerY = config.page.margin.b + offset, innerTopY = config.page.h - config.page.margin.t - offset;
         const cx = config.page.w, cw = config.page.centerW, wHalf = (unifiedW + cw) / 2;
+        const sfInset = getSingleFrameInset(config);
+        const singleFrame = !!config.page.singleFrame;
 
         const drawRects = (x, w) => {
             if (oW > 0) {
@@ -4347,7 +4363,23 @@ class PDFRenderer {
             }
         };
 
-        if (typeL !== 'full-blank' && typeR !== 'full-blank') drawRects(config.page.margin.l, unifiedW);
+        if (singleFrame) {
+            // 单页框架：左右页与版心各自独立绘制内外框
+            const gap = Math.max(0, Number(config.page.singleFrameGap) || 0);
+            if (typeR !== 'full-blank') {
+                const xR = cx + cw + gap;
+                drawRects(xR, config.page.spreadW - config.page.margin.r - xR);
+            }
+            if (typeL !== 'full-blank') {
+                drawRects(config.page.margin.l, cx - gap - config.page.margin.l);
+            }
+            const showCenterBorder = config.page.singleFrameCenterBorder !== false;
+            if (cw > 0 && showCenterBorder) drawRects(cx, cw);
+            if (iW <= 0) return;
+            if (thH > 0 && cw > 0 && showCenterBorder) {
+                page.drawLine({ start: { x: cx + offset, y: innerY + thH }, end: { x: cx + cw - offset, y: innerY + thH }, thickness: iW, color: colors.line });
+            }
+        } else if (typeL !== 'full-blank' && typeR !== 'full-blank') drawRects(config.page.margin.l, unifiedW);
         else if (typeL === 'full-blank' && typeR === 'full-blank') {
             // 两侧都是纯白全屏图：仅在版心区域（cx ~ cx + cw）绘制上下的外框、内框横线，使版心闭合
             const oBottom = config.page.margin.b, oTop = config.page.margin.b + frameH;
@@ -4370,11 +4402,13 @@ class PDFRenderer {
 
         if (iW <= 0) return;
 
-        page.drawLine({ start: { x: cx, y: innerY }, end: { x: cx, y: innerTopY }, thickness: iW, color: colors.line });
-        page.drawLine({ start: { x: cx + cw, y: innerY }, end: { x: cx + cw, y: innerTopY }, thickness: iW, color: colors.line });
+        if (!singleFrame) {
+            page.drawLine({ start: { x: cx, y: innerY }, end: { x: cx, y: innerTopY }, thickness: iW, color: colors.line });
+            page.drawLine({ start: { x: cx + cw, y: innerY }, end: { x: cx + cw, y: innerTopY }, thickness: iW, color: colors.line });
 
-        if (thH > 0) {
-            page.drawLine({ start: { x: cx, y: innerY + thH }, end: { x: cx + cw, y: innerY + thH }, thickness: iW, color: colors.line });
+            if (thH > 0) {
+                page.drawLine({ start: { x: cx, y: innerY + thH }, end: { x: cx + cw, y: innerY + thH }, thickness: iW, color: colors.line });
+            }
         }
 
         const getLineHiddenSegments = (col) => {
@@ -4413,9 +4447,9 @@ class PDFRenderer {
             return config.page.h - splitY;
         };
         const rightEdge = config.page.spreadW - config.page.margin.r - offset;
-        const leftEdge = cx;
-        const colWRight = (cx - config.page.margin.r - offset) / config.page.cols;
-        const colWLeft = (cx - config.page.margin.l - offset) / config.page.cols;
+        const leftEdge = cx - sfInset;
+        const colWRight = (cx - config.page.margin.r - offset - sfInset) / config.page.cols;
+        const colWLeft = (cx - config.page.margin.l - offset - sfInset) / config.page.cols;
         const hasHalfImg = (sideIdx, layer) => layoutData.halfPageImages?.some(img => img.side === sideIdx && img.layer === layer);
 
         const drawSeparators = (isLeft, type, sideIdx, bEdge, cW) => {
@@ -4438,7 +4472,7 @@ class PDFRenderer {
         if (layoutData.halfSides) {
             if (layoutData.halfSides.has(s * 2)) {
                 const splitYRender = getHalfSplitYRender(s * 2);
-                page.drawLine({ start: { x: cx + cw, y: splitYRender }, end: { x: rightEdge, y: splitYRender }, thickness: iW, color: colors.line });
+                page.drawLine({ start: { x: cx + cw + sfInset, y: splitYRender }, end: { x: rightEdge, y: splitYRender }, thickness: iW, color: colors.line });
             }
             if (layoutData.halfSides.has(s * 2 + 1)) {
                 const splitYRender = getHalfSplitYRender(s * 2 + 1);
@@ -4940,7 +4974,8 @@ class PDFRenderer {
             if (!embImg) continue;
 
             const isRightSide = (im.side % 2 === 0);
-            const w = isRightSide ? (cx - config.page.margin.r - offset) : (cx - config.page.margin.l - offset);
+            const sfInset = getSingleFrameInset(config);
+            const w = isRightSide ? (cx - config.page.margin.r - offset - sfInset) : (cx - config.page.margin.l - offset - sfInset);
             const startX = isRightSide ? (config.page.spreadW - config.page.margin.r - offset - w) : (config.page.margin.l + offset);
 
             const rawRatio = Number(layoutData.halfSplitRatios?.[im.side]);
@@ -5138,8 +5173,9 @@ class PDFRenderer {
             } else if (sideType === 'framed-blank') {
                 const offset = config.page.frameOffset;
                 const innerY = config.page.margin.b + offset, frameH = config.page.h - config.page.margin.t - config.page.margin.b - offset * 2;
-                const frameX = sideOff === 0 ? cx + cw : config.page.margin.l + offset;
-                const frameW = sideOff === 0 ? config.page.spreadW - config.page.margin.r - offset - frameX : cx - frameX;
+                const sfInset = getSingleFrameInset(config);
+                const frameX = sideOff === 0 ? cx + cw + sfInset : config.page.margin.l + offset;
+                const frameW = sideOff === 0 ? config.page.spreadW - config.page.margin.r - offset - frameX : cx - sfInset - frameX;
                 const lineSafeInset = Math.max(0, Number(config.page.innerLineW) || 0);
                 this.drawContentImage(page, embImg, {
                     x: frameX + lineSafeInset, y: innerY + lineSafeInset,
@@ -5196,8 +5232,9 @@ class PDFRenderer {
         const offset = config.page.frameOffset;
         const innerY = config.page.margin.b + offset, innerTopY = config.page.h - config.page.margin.t - offset;
         const cx = config.page.w, cw = config.page.centerW, frameH = config.page.h - config.page.margin.t - config.page.margin.b;
-        const startX = sideOff === 0 ? cx + cw : config.page.margin.l + offset;
-        const width = (sideOff === 0 ? config.page.spreadW - config.page.margin.r - offset : cx) - startX;
+        const sfInset = getSingleFrameInset(config);
+        const startX = sideOff === 0 ? cx + cw + sfInset : config.page.margin.l + offset;
+        const width = (sideOff === 0 ? config.page.spreadW - config.page.margin.r - offset : cx - sfInset) - startX;
 
         if (type === 'paiji') {
             const col3W = width * 0.18, col2W = width * 0.64, col1W = width * 0.18;

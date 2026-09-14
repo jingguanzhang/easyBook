@@ -2035,6 +2035,37 @@
                 <input class="form-control h-8 rounded-sm" id="clr_lineColor" type="color" value="#1a1a1a" />
               </div>
               <div class="form-row">
+                <label class="form-label" for="ifSingleFrame" title="开启后左右页与版心各自独立绘制内外框，互不相连">
+                  单页框架
+                </label>
+                <div class="form-control flex justify-end">
+                  <label class="toggle-switch">
+                    <input id="ifSingleFrame" type="checkbox" data-action="toggle-single-frame" />
+                    <span class="toggle-slider">
+                    </span>
+                  </label>
+                </div>
+              </div>
+              <div class="form-row hidden" id="singleFrameGapRow">
+                <label class="form-label" title="单页框架开启时，左右页版框与版心之间的距离；版心宽为 0 时为距中心线的距离">
+                  框距(mm)
+                </label>
+                <input class="form-control form-input-gu px-2 py-1.5 text-sm" id="singleFrameGap" min="0" step="0.5"
+                  type="number" value="3" />
+              </div>
+              <div class="form-row hidden" id="singleFrameCenterBorderRow">
+                <label class="form-label" for="ifSingleFrameCenterBorder" title="单页框架开启时，是否绘制版心自身的外框与内线框">
+                  显示版心边框
+                </label>
+                <div class="form-control flex justify-end">
+                  <label class="toggle-switch">
+                    <input checked="" id="ifSingleFrameCenterBorder" type="checkbox" />
+                    <span class="toggle-slider">
+                    </span>
+                  </label>
+                </div>
+              </div>
+              <div class="form-row">
                 <label class="form-label" for="ifShowInnerLines" title="是否显示版框内的栏线（列分隔线）">
                   显示栏线
                 </label>
@@ -3906,6 +3937,7 @@
 
         if (el.type === 'checkbox') {
           el.checked = !!val;
+          if (id === 'ifSingleFrame' && typeof UIManager !== 'undefined') UIManager.syncSingleFrameGapVisibility();
         } else {
           if (el.tagName === 'SELECT' && val) {
             if (!Array.from(el.options).some(opt => opt.value === val)) {
@@ -4617,6 +4649,9 @@
             outerVolume: false,
             outerPage: false,
             showInnerLines: chk('ifShowInnerLines'),
+            singleFrame: Utils.getEl('ifSingleFrame') ? chk('ifSingleFrame') : false,
+            singleFrameGap: Utils.getEl('singleFrameGap') ? mm('singleFrameGap', 3) : 0,
+            singleFrameCenterBorder: Utils.getEl('ifSingleFrameCenterBorder') ? chk('ifSingleFrameCenterBorder') : true,
             hideOuterGridLines: Utils.getEl('ifHideOuterGridLines') ? chk('ifHideOuterGridLines') : true,
             showEarOuterBorder: chk('ifEarOuterBorder'),
             earFontSizeRatio: num('earFontSizeRatio') || 0.8,
@@ -8828,6 +8863,14 @@
     // ==========================================
     class UIManager {
       static _iframeWasVisible = false;
+      static syncSingleFrameGapVisibility() {
+        const chk = document.getElementById('ifSingleFrame');
+        if (!chk) return;
+        ['singleFrameGapRow', 'singleFrameCenterBorderRow'].forEach(id => {
+          const row = document.getElementById(id);
+          if (row) row.classList.toggle('hidden', !chk.checked);
+        });
+      }
       static regenTimer = null;
       static lastRegenAt = 0;
       static lastGeneratedSignature = '';
@@ -8942,6 +8985,7 @@
         // 初始化事件委托路由
         EventRouter.init();
         this.registerActions();
+        UIManager.syncSingleFrameGapVisibility();
         // 订阅核心引擎事件，统一调度 UI 更新
         this.subscribeEngineEvents();
         UIManager.syncPageBgSwitcher();
@@ -9037,6 +9081,9 @@
 
         // ---- Tab 切换 ----
         R.register('switch-tab', (e, el) => UIManager.switchTab(el.dataset.tabId));
+
+        // ---- 单页框架：框距仅在开启时显示 ----
+        R.register('toggle-single-frame', () => UIManager.syncSingleFrameGapVisibility());
 
         // ---- 元素操作 (CenterModule / CoverModule) ----
         R.register('move-element', (e, el) => {
@@ -10036,6 +10083,7 @@
       if (new Date() > new Date('2026-09-05T00:00:00')) Utils.getEl('spBtn')?.classList.remove('hidden');
     });
   </script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a39f482f7dd514a7',t:'MTc4OTIxOTk4NQ=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v31edd6df95cf4e85bb4c19e7a9bdbcba1788362987495" integrity="sha512-iIg7k2xntmwu6/uSb5tpc/hySgZc4eoL31yB29W6tJFo2akwjPWcEqnCEdJvGexCL0KEQwVYv5BlowfhVz26hg==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
 </body>
 
 </html>
