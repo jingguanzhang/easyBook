@@ -263,8 +263,10 @@ class Utils {
     static pickFallbackFont(primaryFont, requestedFallback, page, value = '') {
         const candidates = [];
         const add = candidate => {
+            if (Array.isArray(candidate)) { candidate.forEach(add); return; }
             if (candidate && candidate !== primaryFont && !candidates.includes(candidate)) candidates.push(candidate);
         };
+        // requestedFallback 可为单个字体或按优先级排列的字体数组（降级链）
         add(requestedFallback);
         add(page?.__fallbackFont);
         if (!candidates.length) return null;
@@ -3145,7 +3147,7 @@ class LayoutEngine {
                             const itemStyle = getItemStyle(item);
                             const itemF = getStyledSize(item, noteF);
                             const itemSpacing = getStyledSpacing(item, this.actualSpacing);
-                            const itemFont = getStyledFont(item, this.config.fontsObj?.mainF);
+                            const itemFont = getStyledFont(item, this.config.fontsObj?.noteF || this.config.fontsObj?.mainF);
                             const raw = this.getPunctMetrics(item.c, itemF, 0.25, itemFont, itemSpacing);
                             return this.getBodyGridMetrics(raw, hasVerticalStyleSpacing(itemStyle));
                         };
@@ -4198,11 +4200,18 @@ class PDFRenderer {
 
             const tRenderY = renderYOf(t);
             if (t.isYinke) {
-            if (!currentBlock || currentBlock.col !== t.col || currentBlock.offsetX !== t.offsetX || currentBlock.flowCenterX !== t.flowCenterX || Math.abs(currentBlock.lastY - tRenderY) > F * 2) {
-                if (currentBlock) yinkeBlocks.push(currentBlock);
-                currentBlock = { col: t.col, offsetX: t.offsetX, startY: tRenderY, endY: tRenderY + t.size, size: t.baseSize || t.size, mergeRef: t.mergeRef, textType: t.type, hCharSpacing: t.hCharSpacing, flowCenterX: t.flowCenterX };
+                // 字格的实际占高：优先用排版时的 cellHeight（注解小字/标点的格高与 size 不同），否则退回 size
+                // 注解小字的字格高度是正文格高（cellHeight），字形在格内垂直居中；
+                // 原逻辑用 y ~ y+size 作块范围，导致色块相对小字整体上移 (cellH - size)/2。
+                const cellH = (t.m && Number.isFinite(t.m.cellHeight) && t.m.cellHeight > 0) ? t.m.cellHeight : (t.baseSize || t.size);
+                const blockSize = t.baseSize || t.size;
+                const glyphTop = tRenderY + Math.max(0, (cellH - blockSize) / 2);
+                const glyphBottom = glyphTop + blockSize;
+                if (!currentBlock || currentBlock.col !== t.col || currentBlock.offsetX !== t.offsetX || currentBlock.flowCenterX !== t.flowCenterX || Math.abs(currentBlock.lastY - tRenderY) > F * 2) {
+                    if (currentBlock) yinkeBlocks.push(currentBlock);
+                    currentBlock = { col: t.col, offsetX: t.offsetX, startY: glyphTop, endY: glyphBottom, size: blockSize, mergeRef: t.mergeRef, textType: t.type, hCharSpacing: t.hCharSpacing, flowCenterX: t.flowCenterX, styleId: t.styleId, firstY: tRenderY };
                 } else {
-                    currentBlock.endY = tRenderY + t.size;
+                    currentBlock.endY = Math.max(currentBlock.endY, glyphBottom);
                 }
                 currentBlock.lastY = tRenderY;
             } else if (currentBlock) { yinkeBlocks.push(currentBlock); currentBlock = null; }
@@ -4237,9 +4246,10 @@ class PDFRenderer {
                 : baseX + (b.textType === 'note' || b.textType?.startsWith('small_') ? b.offsetX : colW / 2) + shiftX + hOffset;
             let currentSpacing = layoutData.actualSpacing || 0;
 
-            const firstText = colStartTextMap.get(`${b.col}_${b.startY.toFixed(3)}`);
-            if (firstText && firstText.styleId) {
-                const style = context.getTextStyle(firstText.styleId, config);
+            const firstText = colStartTextMap.get(`${b.col}_${(b.firstY ?? b.startY).toFixed(3)}`);
+            const styleIdForBlock = b.styleId || firstText?.styleId;
+            if (styleIdForBlock) {
+                const style = context.getTextStyle(styleIdForBlock, config);
                 if (style && style.charSpacing !== null && style.charSpacing !== undefined) {
                     currentSpacing = (style.charSpacing - 1) * (style.fontSize || config.fonts.main.size);
                 }
@@ -4296,7 +4306,13 @@ class PDFRenderer {
             let charColor = t.isYinke ? colors.yinkeText : (t.isCorner ? colors.punct : colors.text);
             const textStyle = context.getTextStyle(t.styleId, config);
             if (textStyle?.color) charColor = Utils.hexToRgbPdf(textStyle.color);
-            const drawFont = textStyle?.fontName && config.fontsObj?.styleFonts?.[textStyle.fontName] ? config.fontsObj.styleFonts[textStyle.fontName] : mainF;
+            const isNoteText = t.type === 'note' || (typeof t.type === 'string' && t.type.startsWith('small_'));
+            const baseFont = isNoteText ? (config.fontsObj?.noteF || mainF) : mainF;
+            const drawFont = textStyle?.fontName && config.fontsObj?.styleFonts?.[textStyle.fontName] ? config.fontsObj.styleFonts[textStyle.fontName] : baseFont;
+            // 降级链：夹注 -> 夹注降级字体 -> 内置默认；正文 -> 降级字体 -> 内置默认
+            const fallbackChain = isNoteText
+                ? [config.fontsObj?.noteFallbackF, config.fontsObj?._fallbackF]
+                : [config.fontsObj?.mainFallbackF, config.fontsObj?._fallbackF];
             const iconF = config.fontsObj && config.fontsObj.iconF ? config.fontsObj.iconF : mainF;
 
             if (t.type === 'draw_kuo') {
@@ -4312,7 +4328,7 @@ class PDFRenderer {
                     page.drawSvgPath(`M 0,${-H} L ${C},0 L ${colW - C},0 L ${colW},${-H}`, { x: L, y: pdfY, borderColor: charColor, borderWidth: lineW });
                 }
             } else {
-                        Utils.safeDrawText(page, t.char, { x: rp.x, y: rp.y, size: t.size, font: drawFont, color: charColor, rotate: degrees(rp.rot) }, mainF || config.fontsObj?._fallbackF);
+                        Utils.safeDrawText(page, t.char, { x: rp.x, y: rp.y, size: t.size, font: drawFont, color: charColor, rotate: degrees(rp.rot) }, fallbackChain);
             }
 
             const ox = config.page.punctOffsetX || 0, oy = config.page.punctOffsetY || 0;

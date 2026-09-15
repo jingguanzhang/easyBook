@@ -2206,6 +2206,17 @@
                 </select>
               </div>
               <div class="form-row">
+                <label class="form-label" title="正文字体缺少某个字形时，先尝试使用降级字体；降级字体也没有时才使用内置默认字体">
+                  降级字体
+                </label>
+                <select class="form-control form-input-gu form-select-gu px-2 py-1.5 text-sm truncate"
+                  id="mainFallbackFontSelect" data-action="check-load-fonts" data-fontSelect="main-fallback">
+                  <option value="">
+                    同正文字体
+                  </option>
+                </select>
+              </div>
+              <div class="form-row">
                 <label class="form-label">
                   正文字号/间距
                 </label>
@@ -2290,22 +2301,44 @@
           <div class="acc-group" data-default-expanded="false">
             <div class="acc-header text-yj" data-action="toggle-accordion">
               <span class="font-bold text-sm tracking-widest">
-                夹注与圈点
+                注解与圈点
               </span>
               <i class="w-4 h-4 transition-transform duration-300 transform rotate-0 text-yj-fade ri-arrow-up-s-line">
               </i>
             </div>
             <div class="acc-content space-y-3">
               <div class="form-row">
+                <label class="form-label" title="夹注（注解小字）使用的字体">
+                  夹注字体
+                </label>
+                <select class="form-control form-input-gu form-select-gu px-2 py-1.5 text-sm truncate"
+                  id="noteFontSelect" data-action="check-load-fonts" data-fontSelect="note">
+                  <option value="">
+                    默认字体
+                  </option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="form-label" title="夹注字体缺少某个字形时，先尝试使用该字体；仍缺少时才使用内置默认字体">
+                  夹注降级字体
+                </label>
+                <select class="form-control form-input-gu form-select-gu px-2 py-1.5 text-sm truncate"
+                  id="noteFallbackFontSelect" data-action="check-load-fonts" data-fontSelect="note-fallback">
+                  <option value="">
+                    默认字体
+                  </option>
+                </select>
+              </div>
+              <div class="form-row">
                 <label class="form-label" title="小字占正文字号的比例">
-                  夹注小字比
+                  注解小字比
                 </label>
                 <input class="form-control form-input-gu px-2 py-1.5 text-sm" id="noteFontSizeRatio" step="0.01"
                   type="number" value="0.7" />
               </div>
               <div class="form-row">
                 <label class="form-label" title="左右两列小字之间的间隙">
-                 夹注间距(mm)
+                  注解间距(mm)
                 </label>
                 <input class="form-control form-input-gu px-2 py-1.5 text-sm" id="noteColSpacing" step="0.5"
                   type="number" value="1.0" />
@@ -4671,6 +4704,9 @@
           },
           fonts: {
             main: mainFont,
+            mainFallback: { name: str('mainFallbackFontSelect') || mainFont.name, size: mainFont.size },
+            note: { name: str('noteFontSelect'), size: mainFont.size },
+            noteFallback: { name: str('noteFallbackFontSelect'), size: mainFont.size },
             centerTitle: mainFont,
             centerVolume: mainFont,
             centerPage: mainFont,
@@ -6045,6 +6081,9 @@
             // fontkit while serializing their subset.
             fallbackF: await loadFontToDict(null),
             mainF: await loadFontToDict(config.fonts.main.name),
+            mainFallbackF: await loadFontToDict(config.fonts.mainFallback?.name || config.fonts.main.name),
+            noteF: await loadFontToDict(config.fonts.note?.name || null),
+            noteFallbackF: await loadFontToDict(config.fonts.noteFallback?.name || null),
             titleF: await loadFontToDict(config.fonts.centerTitle.name),
             volF: await loadFontToDict(config.fonts.centerVolume.name),
             pageF: await loadFontToDict(config.fonts.centerPage.name),
@@ -10318,6 +10357,7 @@
       if (new Date() > new Date('2026-09-05T00:00:00')) Utils.getEl('spBtn')?.classList.remove('hidden');
     });
   </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a3afa9c0bfc56b8d',t:'MTc4OTM5MTc1NA=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v31edd6df95cf4e85bb4c19e7a9bdbcba1788362987495" integrity="sha512-iIg7k2xntmwu6/uSb5tpc/hySgZc4eoL31yB29W6tJFo2akwjPWcEqnCEdJvGexCL0KEQwVYv5BlowfhVz26hg==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a3b790373c722b6f',t:'MTc4OTQ3NDU5NA=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 
 </html>
