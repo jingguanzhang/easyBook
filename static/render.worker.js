@@ -72,7 +72,19 @@ class RenderJobContext {
     constructor({ domValues = {}, imagesData = {}, customStyles = {}, customCover = null, fonts = null } = {}) {
         this.domValues = domValues || {};
         this.images = imagesData || {};
+        // 图片自定义别名 -> 真实 id（不区分大小写）
+        this.imageAliasMap = {};
+        Object.entries(this.images).forEach(([id, im]) => {
+            const alias = im && typeof im.alias === 'string' ? im.alias.trim() : '';
+            if (alias) this.imageAliasMap[alias.toLowerCase()] = id;
+        });
         this.styles = customStyles || {};
+        // 样式自定义名称 -> 数字 id 的映射（名称不区分大小写）
+        this.styleNameMap = {};
+        Object.entries(this.styles).forEach(([id, st]) => {
+            const name = st && typeof st.name === 'string' ? st.name.trim() : '';
+            if (name) this.styleNameMap[name.toLowerCase()] = id;
+        });
         this.customCover = customCover;
         this.fonts = fonts;
         this.paragraphCache = new Map();
@@ -96,7 +108,12 @@ class RenderJobContext {
 
     getTextStyle(styleId, config = null) {
         if (!styleId || styleId === 'undefined' || styleId === 'null') return null;
-        const style = this.styles[String(styleId)];
+        const key = String(styleId).trim();
+        let style = this.styles[key];
+        if (!style) {
+            const mappedId = this.styleNameMap?.[key.toLowerCase()];
+            if (mappedId !== undefined) style = this.styles[mappedId];
+        }
         if (!style) return null;
 
         const maxFontSize = config ? config.fonts.main.size * 1.5 : Infinity;
@@ -123,7 +140,10 @@ class RenderJobContext {
 
     getImage(id) {
         const key = ImageManager.isUrlImageId(id) ? ImageManager.normalizeUrlImageId(id) : id;
-        return this.images[key];
+        const direct = this.images[key];
+        if (direct) return direct;
+        const aliasId = this.imageAliasMap?.[String(key ?? '').trim().toLowerCase()];
+        return aliasId !== undefined ? this.images[aliasId] : undefined;
     }
 
     dispose() {
@@ -133,7 +153,9 @@ class RenderJobContext {
         this.punctMetricsCache.clear();
         this.domValues = {};
         this.images = {};
+        this.imageAliasMap = {};
         this.styles = {};
+        this.styleNameMap = {};
         this.customCover = null;
         this.fonts = null;
     }
@@ -1831,6 +1853,11 @@ class PageDesignRenderer {
                     if (obj.imageId) {
                         const rawId = String(obj.imageId).trim().startsWith(':') ? String(obj.imageId).trim().slice(1) : String(obj.imageId).trim();
                         mem = imagesData[rawId] || imagesData[obj.imageId];
+                        if (!mem) {
+                            const want = rawId.toLowerCase();
+                            const hit = Object.values(imagesData).find(im => im && typeof im.alias === 'string' && im.alias.trim().toLowerCase() === want);
+                            if (hit) mem = hit;
+                        }
                     }
                     if (mem) { bytes = new Uint8Array(mem.bytes); isPng = mem.type && mem.type.includes('png'); }
                     if (bytes) {

@@ -178,6 +178,10 @@
         <p class="text-xs truncate img-name"></p>
         <code class="img-id-badge mt-1 inline-block" data-action="copy-img-tag">&lt;IMG:&gt;</code>
       </div>
+      <button class="opacity-0 group-hover:opacity-100 text-yj-fade hover:text-zheshi p-1" data-action="edit-img-name"
+        title="编辑名称（仅英文/数字，不能纯数字，不可重名；留空恢复默认编号）">
+        <i class="ri-edit-line text-sm"></i>
+      </button>
       <button class="opacity-0 group-hover:opacity-100 text-yj-fade hover:text-red-500 p-1" data-action="delete-img">
         <i class="ri-delete-bin-line text-sm"></i>
       </button>
@@ -193,6 +197,10 @@
           <p class="text-xs font-bold text-zheshi font-mono img-id-label">&lt;IMG:&gt;</p>
           <p class="text-xs text-yj-fade truncate img-name"></p>
         </div>
+        <button class="text-yj-fade hover:text-zheshi transition-colors p-1 shrink-0" data-action="edit-img-name"
+          title="编辑名称（仅英文/数字，不能纯数字，不可重名；留空恢复默认编号）">
+          <i class="ri-edit-line text-sm"></i>
+        </button>
         <button class="text-yj-fade hover:text-red-500 transition-colors p-1 shrink-0" data-action="delete-img"
           title="删除图片">
           <i class="ri-delete-bin-line text-sm"></i>
@@ -2282,7 +2290,7 @@
           <div class="acc-group" data-default-expanded="false">
             <div class="acc-header text-yj" data-action="toggle-accordion">
               <span class="font-bold text-sm tracking-widest">
-                注解与圈点
+                夹注与圈点
               </span>
               <i class="w-4 h-4 transition-transform duration-300 transform rotate-0 text-yj-fade ri-arrow-up-s-line">
               </i>
@@ -2290,14 +2298,14 @@
             <div class="acc-content space-y-3">
               <div class="form-row">
                 <label class="form-label" title="小字占正文字号的比例">
-                  双行注小字比
+                  夹注小字比
                 </label>
                 <input class="form-control form-input-gu px-2 py-1.5 text-sm" id="noteFontSizeRatio" step="0.01"
                   type="number" value="0.7" />
               </div>
               <div class="form-row">
                 <label class="form-label" title="左右两列小字之间的间隙">
-                  双行注间距(mm)
+                 夹注间距(mm)
                 </label>
                 <input class="form-control form-input-gu px-2 py-1.5 text-sm" id="noteColSpacing" step="0.5"
                   type="number" value="1.0" />
@@ -4571,6 +4579,7 @@
 
       static normalizeStyleEntry(entry) {
         return {
+          name: typeof entry?.name === 'string' ? entry.name.trim() : '',
           color: entry?.color || '#000000',
           fontName: entry?.fontName || '',
           fontSize: entry?.fontSize ?? '',
@@ -5207,7 +5216,7 @@
         for (const m of meta) {
           try {
             const resp = await cache.match('/img/' + m.id);
-            if (resp) AppState.inMemoryImages[m.id] = { type: m.type, bytes: await resp.arrayBuffer(), w: m.w, h: m.h, name: m.name };
+            if (resp) AppState.inMemoryImages[m.id] = { type: m.type, bytes: await resp.arrayBuffer(), w: m.w, h: m.h, name: m.name, alias: m.alias || '' };
           } catch (e) { }
         }
       }
@@ -5325,10 +5334,12 @@
           const card = Templates.build('editor-img-item');
           const thumbSlot = card.querySelector('.img-thumb-slot');
           thumbSlot.appendChild(makeThumb('w-10 h-10'));
-          card.querySelector('.img-id-label').textContent = `<IMG:${m.id}>`;
+          card.querySelector('.img-id-label').textContent = `<IMG:${this.getImageTagId(m)}>`;
+          card.querySelector('.img-id-label').dataset.imgId = m.id;
           card.querySelector('.img-name').textContent = m.name;
           card.querySelector('.img-name').title = m.name;
           card.querySelector('[data-action="delete-img"]').dataset.imgId = m.id;
+          card.querySelector('[data-action="edit-img-name"]').dataset.imgId = m.id;
           const btnsSlot = card.querySelector('.img-btns-slot');
           const modes = [
             ['inline', '行内', '行内嵌入'],
@@ -5354,9 +5365,10 @@
           thumbSlot.appendChild(makeThumb('w-full h-full'));
           card.querySelector('.img-name').textContent = m.name;
           const idBadge = card.querySelector('.img-id-badge');
-          idBadge.textContent = `<IMG:${m.id}>`;
+          idBadge.textContent = `<IMG:${this.getImageTagId(m)}>`;
           idBadge.dataset.imgId = m.id;
           card.querySelector('[data-action="delete-img"]').dataset.imgId = m.id;
+          card.querySelector('[data-action="edit-img-name"]').dataset.imgId = m.id;
           return card;
         }
       }
@@ -5378,9 +5390,101 @@
         }
         card.querySelector('.img-name').textContent = m.name;
         const idBadge = card.querySelector('.img-id-badge');
-        idBadge.textContent = `<IMG:${m.id}>`;
+        idBadge.textContent = `<IMG:${this.getImageTagId(m)}>`;
         idBadge.dataset.imgId = m.id;
         card.querySelector('[data-action="delete-img"]').dataset.imgId = m.id;
+        const editBtn = card.querySelector('[data-action="edit-img-name"]');
+        if (editBtn) editBtn.dataset.imgId = m.id;
+      }
+
+      /** 图片在标签中使用的标识：有自定义别名用别名，否则用数字 id */
+      static getImageTagId(m) {
+        if (!m) return '';
+        const alias = typeof m.alias === 'string' ? m.alias.trim() : '';
+        return alias || String(m.id);
+      }
+
+      /** 校验图片别名：仅英文字母/数字，不能纯数字，不可与其他图片别名或编号重复（不区分大小写） */
+      static validateImageAlias(id, alias) {
+        const a = String(alias || '').trim();
+        if (!a) return { ok: true, alias: '' };
+        if (!/^[A-Za-z0-9]+$/.test(a)) return { ok: false, msg: '名称只能包含英文字母和数字' };
+        if (/^\d+$/.test(a)) return { ok: false, msg: '名称不能为纯数字（数字为系统默认编号）' };
+        const lower = a.toLowerCase();
+        const dup = this.loadImgMeta().some(m => String(m.id) !== String(id) &&
+          ((typeof m.alias === 'string' && m.alias.trim().toLowerCase() === lower) || String(m.id).toLowerCase() === lower));
+        if (dup) return { ok: false, msg: `名称 "${a}" 已被其他图片使用` };
+        return { ok: true, alias: a };
+      }
+
+      static renameImage(id, alias) {
+        const meta = this.loadImgMeta();
+        const m = meta.find(x => String(x.id) === String(id));
+        if (!m) return false;
+        const oldTag = this.getImageTagId(m);
+        const check = this.validateImageAlias(id, alias);
+        if (!check.ok) { alert(check.msg); return false; }
+        if ((m.alias || '') === check.alias) return true;
+        m.alias = check.alias;
+        if (AppState.inMemoryImages[id]) AppState.inMemoryImages[id].alias = check.alias;
+        this.saveImgMeta(meta);
+        const newTag = this.getImageTagId(m);
+        // 同步替换正文中已使用的图片标签：<IMG:old...> / <图old...>
+        const ta = Utils.getEl('modalTextarea');
+        if (ta && oldTag !== newTag) {
+          const esc = oldTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`(<(?:IMG:|图)\\s*)${esc}(?=\\s*[,>])`, 'gi');
+          if (re.test(ta.value)) {
+            if (typeof AdvancedEditor !== 'undefined') AdvancedEditor.snapshotNow();
+            ta.value = ta.value.replace(re, `$1${newTag}`);
+            if (typeof AdvancedEditor !== 'undefined') AdvancedEditor.snapshotNow();
+            ta.dispatchEvent(new Event('input'));
+          }
+        }
+        this.renderImageLibrary();
+        if (typeof AdvancedEditor !== 'undefined') AdvancedEditor.renderImgList();
+        UIManager.scheduleAutoRegen();
+        return true;
+      }
+
+      /** 点击编辑图标：把 <IMG:xx> 标签区域切换为输入框，回车确认、Esc 取消、失焦确认 */
+      static beginEditImageName(id, triggerEl) {
+        const card = triggerEl?.closest('.img-lib-item, .eimg-item');
+        const tag = card?.querySelector(`.img-id-badge[data-img-id="${id}"], .img-id-label[data-img-id="${id}"]`);
+        if (!tag || tag.dataset.editing === '1') return;
+        const m = this.loadImgMeta().find(x => String(x.id) === String(id));
+        if (!m) return;
+        tag.dataset.editing = '1';
+        const input = Utils.createEl('input', {
+          type: 'text', value: m.alias || '',
+          className: 'form-input-gu px-1.5 py-0.5 text-xs font-mono w-full mt-1'
+        });
+        input.placeholder = `默认 ${id}`;
+        input.maxLength = 32;
+        input.spellcheck = false;
+        tag.replaceWith(input);
+        input.focus(); input.select();
+        let done = false;
+        const finish = (commit) => {
+          if (done) return; done = true;
+          if (commit) {
+            const ok = this.renameImage(id, input.value);
+            if (ok === false) { done = false; input.focus(); return; }
+          }
+          if (input.isConnected) {
+            tag.dataset.editing = '';
+            tag.textContent = `<IMG:${this.getImageTagId(this.loadImgMeta().find(x => String(x.id) === String(id)) || m)}>`;
+            input.replaceWith(tag);
+          }
+        };
+        input.addEventListener('keydown', e => {
+          if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+          else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        });
+        input.addEventListener('blur', () => finish(true));
+        input.addEventListener('click', e => e.stopPropagation());
+        input.addEventListener('change', e => e.stopPropagation());
+        input.addEventListener('input', e => e.stopPropagation());
       }
 
       static renderImageLibrary() {
@@ -5472,7 +5576,8 @@
       }
 
       static copyImgTag(id) {
-        navigator.clipboard.writeText('<IMG:' + id + '>').catch(() => { });
+        const m = this.loadImgMeta().find(x => String(x.id) === String(id));
+        navigator.clipboard.writeText('<IMG:' + this.getImageTagId(m || { id }) + '>').catch(() => { });
         const b = document.querySelector(`.img-id-badge[data-id="${id}"]`);
         if (b) { const o = b.textContent; b.textContent = '已复制!'; setTimeout(() => b.textContent = o, 900); }
       }
@@ -7391,7 +7496,7 @@
 
         for (const m of ImageManager.loadImgMeta()) {
           const mem = AppState.inMemoryImages[m.id];
-          if (mem) proj.library.push({ id: m.id, name: m.name, type: m.type, w: m.w, h: m.h, base64: Utils.bufferToBase64(mem.bytes) });
+          if (mem) proj.library.push({ id: m.id, name: m.name, alias: m.alias || '', type: m.type, w: m.w, h: m.h, base64: Utils.bufferToBase64(mem.bytes) });
         }
 
         const defaultFileName = (Utils.getStr('bookTitle') || '未命名工程') + '.gtext';
@@ -7461,9 +7566,9 @@
               for (const item of proj.library) {
                 if (!item?.id || !item.base64) continue;
                 const bytes = Utils.base64ToBuffer(item.base64);
-                AppState.inMemoryImages[item.id] = { type: item.type, bytes, w: item.w, h: item.h, name: item.name };
+                AppState.inMemoryImages[item.id] = { type: item.type, bytes, w: item.w, h: item.h, name: item.name, alias: item.alias || '' };
                 if (cache) await cache.put('/img/' + item.id, new Response(bytes, { headers: { 'Content-Type': item.type } }));
-                nextMeta.push({ id: item.id, name: item.name, type: item.type, w: item.w, h: item.h });
+                nextMeta.push({ id: item.id, name: item.name, alias: item.alias || '', type: item.type, w: item.w, h: item.h });
               }
               ImageManager.saveImgMeta(nextMeta);
               ImageManager.renderImageLibrary();
@@ -8158,6 +8263,102 @@
         this.saveStyles(); UIManager.scheduleAutoRegen();
       }
 
+      /** 样式在标签中使用的标识：有自定义名称用名称，否则用数字 id */
+      static getStyleTagId(id) {
+        const st = AppState.customStyles?.[id];
+        const name = st && typeof st.name === 'string' ? st.name.trim() : '';
+        return name || String(id);
+      }
+
+      /** 校验样式名称：仅英文字母/数字/下划线/连字符，不能纯数字，不能重名（不区分大小写） */
+      static validateStyleName(id, name) {
+        const n = String(name || '').trim();
+        if (!n) return { ok: true, name: '' };
+        if (!/^[A-Za-z0-9_-]+$/.test(n)) return { ok: false, msg: '名称只能包含英文字母、数字、下划线或连字符' };
+        if (/^\d+$/.test(n)) return { ok: false, msg: '名称不能为纯数字（数字为系统默认编号）' };
+        const lower = n.toLowerCase();
+        const dup = Object.entries(AppState.customStyles || {}).some(([otherId, st]) =>
+          String(otherId) !== String(id) && typeof st?.name === 'string' && st.name.trim().toLowerCase() === lower);
+        if (dup) return { ok: false, msg: `名称 "${n}" 已被其他样式使用` };
+        return { ok: true, name: n };
+      }
+
+      /** 点击编辑图标：把标签文字区域切换成输入框，回车确认、Esc 取消、失焦确认 */
+      static beginEditStyleName(id, triggerEl) {
+        const card = triggerEl?.closest('.p-2') || triggerEl?.parentElement?.parentElement?.parentElement;
+        const tag = card?.querySelector(`.style-tag-label[data-style-id="${id}"]`) || document.querySelector(`.style-tag-label[data-style-id="${id}"]`);
+        if (!tag || tag.dataset.editing === '1') return;
+        const st = AppState.customStyles?.[id];
+        if (!st) return;
+        tag.dataset.editing = '1';
+        const useBtn = card?.querySelector(`[data-action="use-style"][data-style-id="${id}"]`);
+        if (useBtn) useBtn.classList.add('hidden');
+        // 让标签所在容器可以撑满剩余宽度
+        const labelBox = tag.parentElement, leftBox = labelBox?.parentElement;
+        labelBox?.classList.add('flex-1'); leftBox?.classList.add('flex-1');
+        const input = Utils.createEl('input', {
+          type: 'text', value: st.name || '',
+          className: 'form-input-gu px-1.5 py-0.5 text-xs font-mono w-full'
+        });
+        input.placeholder = `默认 ${id}`;
+        input.maxLength = 32;
+        input.spellcheck = false;
+        tag.replaceWith(input);
+        input.focus(); input.select();
+        let done = false;
+        const finish = (commit) => {
+          if (done) return; done = true;
+          if (commit) {
+            const ok = this.renameStyle(id, input.value);
+            if (ok === false) { done = false; input.focus(); return; }
+          }
+          // renameStyle 成功时会重绘列表；取消或未变更时手动还原标签
+          if (input.isConnected) {
+            tag.dataset.editing = '';
+            tag.textContent = `<STYLE:${this.getStyleTagId(id)}>`;
+            input.replaceWith(tag);
+            if (useBtn) useBtn.classList.remove('hidden');
+            labelBox?.classList.remove('flex-1'); leftBox?.classList.remove('flex-1');
+          }
+        };
+        input.addEventListener('keydown', e => {
+          if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+          else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        });
+        input.addEventListener('blur', () => finish(true));
+        input.addEventListener('change', e => e.stopPropagation());
+        input.addEventListener('input', e => e.stopPropagation());
+      }
+
+      static renameStyle(id, newName) {
+        AppState.normalizeStyles();
+        const st = AppState.customStyles[id];
+        if (!st) return false;
+        const oldTag = this.getStyleTagId(id);
+        const check = this.validateStyleName(id, newName);
+        if (!check.ok) {
+          alert(check.msg);
+          return false;
+        }
+        if ((st.name || '') === check.name) return true;
+        st.name = check.name;
+        const newTag = this.getStyleTagId(id);
+        // 同步替换正文中已使用的样式标签
+        const ta = Utils.getEl('modalTextarea');
+        if (ta && oldTag !== newTag) {
+          const esc = oldTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`<STYLE:\\s*${esc}\\s*>`, 'gi');
+          if (re.test(ta.value)) {
+            AdvancedEditor.snapshotNow();
+            ta.value = ta.value.replace(re, `<STYLE:${newTag}>`);
+            AdvancedEditor.snapshotNow();
+            ta.dispatchEvent(new Event('input'));
+          }
+        }
+        this.saveStyles(); this.renderStyleList(); UIManager.scheduleAutoRegen();
+        return true;
+      }
+
       static renderStyleList() {
         const c = Utils.getEl('editorStyleList'); if (!c) return;
         AppState.normalizeStyles();
@@ -8179,7 +8380,8 @@
           const top = Utils.createEl('div', { className: 'flex items-center justify-between gap-2' });
           const left = Utils.createEl('div', { className: 'flex items-center gap-2 min-w-0' });
           const labelBox = Utils.createEl('div', { className: 'flex flex-col min-w-0' });
-          const tag = Utils.createEl('span', { className: 'text-xs font-mono text-yj', textContent: `<STYLE:${id}>` });
+          const tag = Utils.createEl('span', { className: 'text-xs font-mono text-yj style-tag-label', textContent: `<STYLE:${this.getStyleTagId(id)}>` });
+          tag.dataset.styleId = id;
 
           labelBox.appendChild(tag);
           left.appendChild(labelBox);
@@ -8196,7 +8398,13 @@
             title: '删除', dataset: { action: 'delete-style', styleId: id }
           });
           delBtn.innerHTML = '<i class="ri-delete-bin-line text-xs"></i>';
-          btns.appendChild(useBtn); btns.appendChild(delBtn);
+          const editBtn = Utils.createEl('button', {
+            className: 'p-1 text-yj-fade hover:text-zheshi',
+            title: '编辑名称（英文/数字/下划线/连字符，不能纯数字，不可重名；留空恢复默认编号）',
+            dataset: { action: 'edit-style-name', styleId: id }
+          });
+          editBtn.innerHTML = '<i class="ri-edit-line text-xs"></i>';
+          btns.appendChild(useBtn); btns.appendChild(editBtn); btns.appendChild(delBtn);
           top.appendChild(btns);
           card.appendChild(top);
 
@@ -8297,7 +8505,8 @@
           return;
         }
         const el = Utils.getEl('modalTextarea'), s = el.selectionStart;
-        const tagMap = { 'inline': `<IMG:${id}>`, 'stretch': `^<IMG:${id}>`, 'fullpage': `${this.FULL_BLANK_PAGE_MARKER}<IMG:${id}>`, 'framed': `~<IMG:${id}>`, 'halfpage': `*<IMG:${id}>` };
+        const tagId = ImageManager.getImageTagId(ImageManager.loadImgMeta().find(x => String(x.id) === String(id)) || { id });
+        const tagMap = { 'inline': `<IMG:${tagId}>`, 'stretch': `^<IMG:${tagId}>`, 'fullpage': `${this.FULL_BLANK_PAGE_MARKER}<IMG:${tagId}>`, 'framed': `~<IMG:${tagId}>`, 'halfpage': `*<IMG:${tagId}>` };
         const tag = tagMap[mode] || '';
 
         AdvancedEditor.snapshotNow();
@@ -8478,6 +8687,7 @@
       static currentZoomValue = 'FitH';
       static currentActualPage = 1;
       static suppressCursorSyncUntil = 0;
+      static _cursorSyncTimer = null;
       static FRAME_LOAD_FALLBACK_MS = 1800;
       static PRINT_FRAME_TIMEOUT_MS = 60000;
 
@@ -8547,13 +8757,30 @@
             return;
           }
         }
-        if (iframe) {
-          const hasWeb2ExePdfSync = typeof AdvancedEditor !== 'undefined' && AdvancedEditor.isWeb2ExePdfSelectionSupported();
-          if (hasWeb2ExePdfSync && targetPage === viewer.currentActualPage) return;
-          const baseSrc = iframe.src.split('&page=')[0], newSrc = `${baseSrc}&page=${viewerPage}`;
-          if (iframe.src !== newSrc) iframe.src = newSrc;
-          viewer.currentActualPage = targetPage;
-        }
+        if (!iframe) return;
+        // 已经在目标页则无需处理
+        if (targetPage === viewer.currentActualPage) return;
+
+        // 仅修改 iframe.src 的 #page= 片段在 Chromium 内置 PDF 阅读器里通常不会触发翻页
+        // （同文档片段导航被插件忽略），导致“选中文字后右侧不跳页”。
+        // 这里改为通过 updatePdfViewer 重新装载一个带目标页的预览帧（内部会做淡入切换与 URL 去重），
+        // 并做短暂防抖，避免连续按键/拖选时频繁重建。
+        clearTimeout(viewer._cursorSyncTimer);
+        viewer._cursorSyncTimer = setTimeout(() => {
+          viewer._cursorSyncTimer = null;
+          const editorPanel2 = Utils.getEl('advancedEditorPanel');
+          if (!editorPanel2 || editorPanel2.classList.contains('hidden') || !AppState.currentPdfBlobUrl) return;
+          const latestPage = viewer.getPdfPageForCursor();
+          if (!Number.isFinite(latestPage) || latestPage === viewer.currentActualPage) return;
+          if (AppState.isPartialPreview && AppState.previewPageRange) {
+            const { startPage, endPage } = AppState.previewPageRange;
+            if (latestPage < startPage || latestPage > endPage) {
+              UIManager.scheduleAutoRegen({ source: 'editor', force: true });
+              return;
+            }
+          }
+          viewer.updatePdfViewer(latestPage);
+        }, 120);
       }
 
       static getViewerPageForActualPage(actualPage) {
@@ -9123,13 +9350,21 @@
         // ---- 图片库 ----
         R.register('copy-img-tag', (e, el) => ImageManager.copyImgTag(el.dataset.imgId));
         R.register('delete-img', (e, el) => ImageManager.deleteImage(el.dataset.imgId));
+        R.register('edit-img-name', (e, el) => {
+          if (e.type !== 'click') return;
+          ImageManager.beginEditImageName(el.dataset.imgId, el);
+        });
 
         // ---- 高级编辑器 ----
         R.register('insert-symbol', (e, el) => AdvancedEditor.insertAtCursor(el.dataset.symbol, ''));
         R.register('insert-image', (e, el) => AdvancedEditor.insertImageById(el.dataset.imgId, el.dataset.mode));
         R.register('use-style', (e, el) => {
           const id = el.dataset.styleId;
-          AdvancedEditor.insertAtCursor(`<STYLE:${id}>`, '</STYLE>');
+          AdvancedEditor.insertAtCursor(`<STYLE:${AdvancedEditor.getStyleTagId(id)}>`, '</STYLE>');
+        });
+        R.register('edit-style-name', (e, el) => {
+          if (e.type !== 'click') return;
+          AdvancedEditor.beginEditStyleName(el.dataset.styleId, el);
         });
         R.register('delete-style', (e, el) => AdvancedEditor.deleteStyle(el.dataset.styleId));
         R.register('change-style', (e, el) => {
@@ -10083,7 +10318,6 @@
       if (new Date() > new Date('2026-09-05T00:00:00')) Utils.getEl('spBtn')?.classList.remove('hidden');
     });
   </script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a39f482f7dd514a7',t:'MTc4OTIxOTk4NQ=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v31edd6df95cf4e85bb4c19e7a9bdbcba1788362987495" integrity="sha512-iIg7k2xntmwu6/uSb5tpc/hySgZc4eoL31yB29W6tJFo2akwjPWcEqnCEdJvGexCL0KEQwVYv5BlowfhVz26hg==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-</body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a3afa9c0bfc56b8d',t:'MTc4OTM5MTc1NA=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 
 </html>
