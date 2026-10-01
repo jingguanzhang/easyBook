@@ -37,6 +37,56 @@ const PUNCT_RULES = {
 // 因为同时承担排版语法含义，始终原样保留。私有区占位符也要留给后续解析。
 const STANDARD_PUNCTUATION = new Set(Array.from('，。、；：！？（）〔〕【】「」『』《》〈〉——……·'));
 
+/**
+ * Worker 端字体 buffer 持久缓存（#1）。
+ * 主线程在 fontsData.dict 里发送 { __ref: true, sig } 占位；Worker 用 sig 命中缓存，
+ * 未命中则抛出 NEED_FONTS 让主线程补发真实 buffer，避免每次生成都克隆十几 MB 字体。
+ */
+class FontBufferStore {
+    static buffers = new Map();   // sig -> buffer
+    static parsed = new Map();    // sig -> fontkit font（#3）
+    static bySig = new WeakMap(); // buffer -> sig
+    static MAX = 24;
+
+    static put(sig, buffer) {
+        if (!sig || !buffer) return;
+        if (this.buffers.has(sig)) this.buffers.delete(sig);
+        this.buffers.set(sig, buffer);
+        this.bySig.set(buffer, sig);
+        while (this.buffers.size > this.MAX) {
+            const oldest = this.buffers.keys().next().value;
+            this.buffers.delete(oldest); this.parsed.delete(oldest);
+        }
+    }
+    static get(sig) { return this.buffers.get(sig) || null; }
+
+    /** 解析 dict 中的引用占位 / 带签名 buffer；返回缺失的 sig 列表 */
+    static resolveDict(dict) {
+        const missing = [];
+        for (const [key, value] of Object.entries(dict || {})) {
+            if (!value || typeof value !== 'object') continue;
+            if (value.__ref) {
+                const hit = this.get(value.sig);
+                if (hit) dict[key] = hit; else missing.push({ key, sig: value.sig });
+            } else if (value.__sig && (value.buffer instanceof ArrayBuffer || ArrayBuffer.isView(value.buffer))) {
+                this.put(value.__sig, value.buffer);
+                dict[key] = value.buffer;
+            }
+        }
+        return missing;
+    }
+
+    static getParsed(buffer) {
+        if (!buffer || !self.fontkit) return null;
+        const sig = this.bySig.get(buffer);
+        if (!sig) return null;
+        if (!this.parsed.has(sig)) {
+            try { this.parsed.set(sig, self.fontkit.create(Utils.getFontView(buffer))); } catch (e) { this.parsed.set(sig, null); }
+        }
+        return this.parsed.get(sig);
+    }
+}
+
 class WorkerRuntime {
     static queue = Promise.resolve();
     static activeRequestId = null;
@@ -109,6 +159,15 @@ class RenderJobContext {
     getTextStyle(styleId, config = null) {
         if (!styleId || styleId === 'undefined' || styleId === 'null') return null;
         const key = String(styleId).trim();
+        // #7：同一任务内 config 固定，按 styleId 缓存解析结果
+        if (!this._styleCache) this._styleCache = new Map();
+        const cacheKey = key + '|' + (config ? config.fonts?.main?.size : '');
+        if (this._styleCache.has(cacheKey)) return this._styleCache.get(cacheKey);
+        const resolved = this._resolveTextStyle(key, config);
+        this._styleCache.set(cacheKey, resolved);
+        return resolved;
+    }
+    _resolveTextStyle(key, config) {
         let style = this.styles[key];
         if (!style) {
             const mappedId = this.styleNameMap?.[key.toLowerCase()];
@@ -116,7 +175,7 @@ class RenderJobContext {
         }
         if (!style) return null;
 
-        const maxFontSize = config ? config.fonts.main.size * 1.5 : Infinity;
+        const maxFontSize = style?.allowLarge ? Infinity : (config ? config.fonts.main.size * 1.5 : Infinity);
         const toNum = value => {
             if (value === '' || value === null || value === undefined) return null;
             const number = Number.parseFloat(value);
@@ -156,6 +215,7 @@ class RenderJobContext {
         this.imageAliasMap = {};
         this.styles = {};
         this.styleNameMap = {};
+        this._styleCache = null;
         this.customCover = null;
         this.fonts = null;
     }
@@ -196,8 +256,9 @@ class Utils {
         const bytes = this.getFontView(buffer);
         if (!bytes || !self.fontkit || typeof self.fontkit.create !== 'function') return undefined;
         try {
-            const font = self.fontkit.create(bytes);
-            if (typeof font.hasGlyphForCodePoint !== 'function') return null;
+            // #3：优先复用缓存的解析结果，避免同一字体被 fontkit 解析两次
+            const font = FontBufferStore.getParsed(buffer) || self.fontkit.create(bytes);
+            if (!font || typeof font.hasGlyphForCodePoint !== 'function') return null;
             for (const char of this.getProbeCharacters(text)) {
                 const codePoint = char.codePointAt(0);
                 if (font.hasGlyphForCodePoint(codePoint)) return codePoint;
@@ -210,8 +271,19 @@ class Utils {
         return null;
     }
 
+    static _glyphCache = new WeakMap();
+    /** #6：字形覆盖结果按字体+码点缓存 */
     static hasGlyph(font, codePoint) {
         if (!font || !Number.isFinite(codePoint)) return false;
+        let cache = this._glyphCache.get(font);
+        if (!cache) { cache = new Map(); this._glyphCache.set(font, cache); }
+        const cached = cache.get(codePoint);
+        if (cached !== undefined) return cached;
+        const result = this._hasGlyphUncached(font, codePoint);
+        cache.set(codePoint, result);
+        return result;
+    }
+    static _hasGlyphUncached(font, codePoint) {
         try {
             const parsedFont = font.embedder?.font;
             if (parsedFont && typeof parsedFont.hasGlyphForCodePoint === 'function') {
@@ -332,6 +404,51 @@ class Utils {
         return font;
     }
 
+    /** 记录 doc 中每个已嵌入字体当前引用的子对象（DescendantFonts / FontDescriptor / FontFile / ToUnicode）。 */
+    static collectFontSubObjectRefs(doc) {
+        const { PDFName, PDFDict, PDFArray, PDFRef } = PDFLib;
+        const out = [];
+        try {
+            for (const font of doc.fonts || []) {
+                if (!font.modified) continue; // 未改动的字体不会被重嵌入
+                const fontDict = doc.context.lookup(font.ref);
+                if (!(fontDict instanceof PDFDict)) continue;
+                const refs = [];
+                const push = v => { if (v instanceof PDFRef) refs.push(v); };
+                push(fontDict.get(PDFName.of('ToUnicode')));
+                const desc = fontDict.get(PDFName.of('DescendantFonts'));
+                const descArr = desc instanceof PDFRef ? doc.context.lookup(desc) : desc;
+                push(desc);
+                if (descArr instanceof PDFArray) {
+                    for (let i = 0; i < descArr.size(); i++) {
+                        const cidRef = descArr.get(i); push(cidRef);
+                        const cid = cidRef instanceof PDFRef ? doc.context.lookup(cidRef) : cidRef;
+                        if (!(cid instanceof PDFDict)) continue;
+                        const fdRef = cid.get(PDFName.of('FontDescriptor')); push(fdRef);
+                        const fd = fdRef instanceof PDFRef ? doc.context.lookup(fdRef) : fdRef;
+                        if (fd instanceof PDFDict) ['FontFile', 'FontFile2', 'FontFile3'].forEach(k => push(fd.get(PDFName.of(k))));
+                    }
+                }
+                if (refs.length) out.push({ font, refs });
+            }
+        } catch (e) { console.warn('[字体对象回收] 收集失败:', e?.message || e); }
+        return out;
+    }
+
+    /** flush 之后，删除被重嵌入字体遗留下来的旧子对象（仅当字体字典已改指向新对象时）。 */
+    static deleteStaleFontSubObjects(doc, stale) {
+        const { PDFName, PDFDict, PDFRef } = PDFLib;
+        try {
+            for (const { font, refs } of stale) {
+                const fontDict = doc.context.lookup(font.ref);
+                if (!(fontDict instanceof PDFDict)) continue;
+                const nowDesc = fontDict.get(PDFName.of('DescendantFonts'));
+                if (nowDesc instanceof PDFRef && refs.some(r => r === nowDesc)) continue; // 未重嵌入，保留
+                refs.forEach(r => doc.context.delete(r));
+            }
+        } catch (e) { console.warn('[字体对象回收] 删除失败:', e?.message || e); }
+    }
+
     /** PDF 保存时字体子集序列化可能再次触发 fontkit 异常，此时输出此前的编码记录。 */
     static logDocumentSaveFontFailure(error) {
         const records = [...this._fontEncodeRecords].filter(record => record.values.length);
@@ -363,6 +480,10 @@ class Utils {
         const value = String(text ?? '');
         if (!value || !page?.drawText) return false;
         let primaryFont = options.font || null;
+        // #6 快速路径：主字体覆盖全部字符时直接绘制，不再枚举降级字体
+        if (primaryFont && this.fontCoversText(primaryFont, value)) {
+            try { page.drawText(value, options); return true; } catch (e) { /* 落入常规路径 */ }
+        }
         const secondaryFont = this.pickFallbackFont(primaryFont, fallbackFont, page, value);
         const drawMissingGlyphBox = () => {
             try {
@@ -585,7 +706,10 @@ class TextParser {
                 continue;
             }
 
-            let c = text[i];
+            // 按码点取字：扩展区罕见字（U+10000 以上）为代理对，占 2 个 UTF-16 单元，
+            // 若按下标逐单元切分会被拆成两个无效字符而显示两个方框。
+            const cp = text.codePointAt(i);
+            let c = String.fromCodePoint(cp);
             if (c === '{') c = '︹';
             if (c === '}') c = '︺';
 
@@ -593,7 +717,7 @@ class TextParser {
                 c: c, circ: state.circ, isYinke: state.yinke, isProper: state.proper, styleId: state.styleId,
                 isCornerCircle: state.cornerCircle, isCornerDunhao: state.cornerDunhao
             });
-            i++;
+            i += c.length;
         }
         return chars;
     }
@@ -1380,6 +1504,9 @@ class PageDesignRenderer {
             if (combinedObjects.length === 0) continue;
 
             const page = pages[info.pdfPageIndex];
+            // 若 doc 已 save 过（同 doc 叠加设计的路径），旧内容流已被 pdf-lib 缓存编码，
+            // 必须新开一个内容流，否则后续绘制会被静默丢弃。
+            if (options.freshContentStream && typeof page.getContentStream === 'function') page.getContentStream(false);
             page.__fallbackFont = fonts._fallbackF || fallbackFont || null;
             for (const obj of combinedObjects) {
                 const normalized = this.normalizeDesignObject(obj, info);
@@ -1726,8 +1853,9 @@ class PageDesignRenderer {
                 }
 
                 let currentLeft = 0;
-                for (let i = 0; i < line.length; i++) {
-                    const char = line[i];
+                const chars = Array.from(line);
+                for (let i = 0; i < chars.length; i++) {
+                    const char = chars[i];
                     let charWidth = fontSize;
                     try { charWidth = font.widthOfTextAtSize(char, fontSize); } catch (e) { }
 
@@ -2081,6 +2209,10 @@ class LayoutEngine {
         const fontKey = font?.embedder?.font?.familyName || 'default';
 
         const punctMetricsCache = this.context.punctMetricsCache;
+        // #9：先用轻量 key 查缓存，命中则跳过 6 个正则与后续计算
+        const quickKey = `${char}_${fontSize}_${this.config.page.punctScale}_${pAdvRatio}_${spaceScale}_${sp}_${fmt.rotatePunct ? 1 : 0}_${fmt.rotateEn ? 1 : 0}_${fontKey}`;
+        const quickHit = punctMetricsCache.get(quickKey);
+        if (quickHit) return quickHit;
         const isCorner = r.CORNER.test(char), isRot = r.ROTATE.test(char) && fmt.rotatePunct,
             isRot90 = r.ROTATE_90.test(char) && fmt.rotatePunct, isCen = r.CENTER.test(char),
             isEnRot = Utils.isLatinDigit(char) && fmt.rotateEn, isQuote = /[“‘”’"']/.test(char),
@@ -2137,6 +2269,7 @@ class LayoutEngine {
             punctMetricsCache.clear();
         }
         punctMetricsCache.set(cacheKey, result);
+        punctMetricsCache.set(quickKey, result);
         return result;
     }
 
@@ -2771,7 +2904,7 @@ class LayoutEngine {
                         : resolveBodyVariables(run.text);
                     if (!text) return 0;
                     const chars = run.isRaw
-                        ? String(text).split('').map(c => ({ c, isStyleLineBreak: c === '\uE01D' }))
+                        ? Array.from(String(text)).map(c => ({ c, isStyleLineBreak: c === '\uE01D' }))
                         : TextParser.parseStyledChars(String(text), { ...styleState });
                     let count = 0;
                     for (const item of chars) {
@@ -3041,7 +3174,7 @@ class LayoutEngine {
                             ? resolveBodyVariable(run.variableName, true)
                             : resolveBodyVariables(run.text));
                     let runChars = run.isRaw
-                        ? resolvedRunText.split('').map(c => c === '\uE01D'
+                        ? Array.from(resolvedRunText).map(c => c === '\uE01D'
                             ? { c: '', isStyleLineBreak: true, circ: styleState.circ, isYinke: styleState.yinke, isProper: styleState.proper, styleId: styleState.styleId, isCornerCircle: styleState.cornerCircle, isCornerDunhao: styleState.cornerDunhao, isLiteralRaw: isLiteralRawRun }
                             : { c, circ: styleState.circ, isYinke: styleState.yinke, isProper: styleState.proper, styleId: styleState.styleId, isCornerCircle: styleState.cornerCircle, isCornerDunhao: styleState.cornerDunhao, isLiteralRaw: isLiteralRawRun })
                         : TextParser.parseStyledChars(resolvedRunText, styleState);
@@ -3144,12 +3277,14 @@ class LayoutEngine {
 
                         const noteF = Math.max(10, F * (this.config.page.noteFontSizeRatio || 0.55));
                         const getSmallMetrics = item => {
+                            if (item._m) return item._m; // #10：同一小字在试算/绘制阶段只度量一次
                             const itemStyle = getItemStyle(item);
                             const itemF = getStyledSize(item, noteF);
                             const itemSpacing = getStyledSpacing(item, this.actualSpacing);
                             const itemFont = getStyledFont(item, this.config.fontsObj?.noteF || this.config.fontsObj?.mainF);
                             const raw = this.getPunctMetrics(item.c, itemF, 0.25, itemFont, itemSpacing);
-                            return this.getBodyGridMetrics(raw, hasVerticalStyleSpacing(itemStyle));
+                            item._m = this.getBodyGridMetrics(raw, hasVerticalStyleSpacing(itemStyle));
+                            return item._m;
                         };
 
                         let colCenterX = run.type === 'small_left' ? (2 + noteF / 2) : (run.type === 'small_right' ? (colW - 2 - noteF / 2) : (colW / 2));
@@ -3540,12 +3675,12 @@ class LayoutEngine {
                                     if (moveTextWithinSectionSpan(true)) {
                                         const movedGeo = this.getColGeometry(this.absoluteCol);
                                         lineXOffset = movedGeo.colW - (movedGeo.colW - itemF) / 2 + 2;
-                                    } else return;
+                                    } else return false;
                                 } else if (!sectionAutoHeight && this.cursor.y + this.gridCellHeight > sectionContentBottomY + this.layoutTolerance) {
                                     if (moveToNextGridColumn()) {
                                         const movedGeo = this.getColGeometry(this.absoluteCol);
                                         lineXOffset = movedGeo.colW - (movedGeo.colW - itemF) / 2 + 2;
-                                    } else return;
+                                    } else return false;
                                 }
                                 const placedLocalColIdx = Math.max(0, Math.min(sectionTextColsLimit - 1, this.absoluteCol - sectionBaseCol));
                                 sectionTextColCounts[placedLocalColIdx] += unit;
@@ -3556,6 +3691,7 @@ class LayoutEngine {
                                 lineXOffset = newColW - (newColW - itemF) / 2 + 2;
                             }
                             this.cursor.y += advance;
+                            return true;
                         };
                         runChars.forEach((item, itemIdx) => {
                             let char = item.c;
@@ -3599,13 +3735,28 @@ class LayoutEngine {
                                 if (styleBreaksGrid) {
                                     const advance = Math.max(0.01, itemF + itemSpacing);
                                     if (this.cursor.y + itemF > getGridBottom() + this.layoutTolerance && !moveToNextGridColumn()) return;
+                                    const spaceStartY = this.cursor.y;
                                     this.cursor.y += advance;
+                                    this.output.texts.push({
+                                        type: 'space', char: '', col: this.absoluteCol,
+                                        y: spaceStartY, size: advance,
+                                        mergeRef: sectionMergeRef, sectionIdx: currentSectionIndex
+                                    });
                                     ungridStyleActive = true;
                                     styleState.gridBreakPending = true;
                                     return;
                                 }
                                 if (!prepareGridPlacement(itemIdx, char, { baseCells: 1 }).ok) return;
-                                advanceFlowSpace(gridFlowStep, itemF, itemSpacing, 1);
+                                const spaceAdvance = gridFlowStep;
+                                if (advanceFlowSpace(spaceAdvance, itemF, itemSpacing, 1) === false) return;
+                                // 空格没有字形可绘制，但仍然是一个真实的网格单元。
+                                // 保留一个不可见占位，供后续的居中/沉底对齐计算内容边界，
+                                // 尤其是分格末尾的 `@`（例如 `==上文=-下文@`）。
+                                this.output.texts.push({
+                                    type: 'space', char: '', col: this.absoluteCol,
+                                    y: this.cursor.y - spaceAdvance, size: spaceAdvance,
+                                    mergeRef: sectionMergeRef, sectionIdx: currentSectionIndex
+                                });
                                 return;
                             }
                         if (char === '︹') {
@@ -3755,33 +3906,87 @@ class LayoutEngine {
             }
 
             if (sectionAligns.some(a => ['center', 'bottom', 'justify'].includes(a))) {
-                const colsToShift = new Set();
-                for (let i = startState.textIdx; i < this.output.texts.length; i++) colsToShift.add(this.output.texts[i].col);
+                // Build the alignment index once. The previous implementation
+                // rescanned every text/line/image for every column, which made
+                // a long centered or justified paragraph approach O(n^2).
+                const alignmentBuckets = new Map();
+                const getAlignmentBucket = col => {
+                    let bucket = alignmentBuckets.get(col);
+                    if (!bucket) {
+                        bucket = {
+                            active: false,
+                            sections: new Map(),
+                            unsectioned: { texts: [], lines: [], images: [], minY: Infinity, maxY: -Infinity }
+                        };
+                        alignmentBuckets.set(col, bucket);
+                    }
+                    return bucket;
+                };
+                const getSectionBucket = (bucket, item) => {
+                    if (item.sectionIdx === undefined) return bucket.unsectioned;
+                    let section = bucket.sections.get(item.sectionIdx);
+                    if (!section) {
+                        section = { texts: [], lines: [], images: [], minY: Infinity, maxY: -Infinity };
+                        bucket.sections.set(item.sectionIdx, section);
+                    }
+                    return section;
+                };
+                const addAlignmentItem = (kind, col, item, activatesColumn = false) => {
+                    const bucket = getAlignmentBucket(col);
+                    const section = getSectionBucket(bucket, item);
+                    section[kind].push(item);
+                    if (activatesColumn) bucket.active = true;
+                    let minY = Infinity, maxY = -Infinity;
+                    if (kind === 'texts') {
+                        minY = item.y;
+                        maxY = item.y + (item.size || 0);
+                    } else if (kind === 'lines') {
+                        minY = item.startY;
+                        maxY = item.endY;
+                    } else if (kind === 'images') {
+                        minY = item.y;
+                        maxY = item.y + item.h;
+                    }
+                    section.minY = Math.min(section.minY, minY);
+                    section.maxY = Math.max(section.maxY, maxY);
+                };
+                for (let i = startState.textIdx; i < this.output.texts.length; i++) {
+                    const item = this.output.texts[i];
+                    addAlignmentItem('texts', item.col, item, true);
+                }
+                for (let i = startState.lineIdx; i < this.output.lines.length; i++) {
+                    const item = this.output.lines[i];
+                    addAlignmentItem('lines', item.col, item);
+                }
                 for (let i = startState.imgIdx; i < this.output.images.length; i++) {
-                    if (!this.output.images[i].stretch) colsToShift.add(this.output.images[i].startCol);
+                    const item = this.output.images[i];
+                    if (!item.stretch) addAlignmentItem('images', item.startCol, item, true);
                 }
 
-                colsToShift.forEach(col => {
+                const collectAlignmentItems = (sectionItems, unsectionedItems) => {
+                    if (!unsectionedItems.length || !sectionItems.length) return sectionItems.length ? sectionItems : unsectionedItems;
+                    // Unsectioned entries are layout placeholders (for
+                    // example spaces), so their relative order has no effect
+                    // on painted glyphs or alignment bounds.
+                    return sectionItems.concat(unsectionedItems);
+                };
+
+                alignmentBuckets.forEach((bucket, col) => {
+                    if (!bucket.active) return;
+                    const colsToShift = bucket;
                     const maxSections = splitsCount > 0 ? (splitsCount + 1) : 1;
                     for (let sIdx = 0; sIdx < maxSections; sIdx++) {
                         const currentAlign = sectionAligns[sIdx] || 'top';
                         if (!['center', 'bottom', 'justify'].includes(currentAlign)) continue;
 
-                        const items = { texts: [], lines: [], images: [] };
-                        let maxY = -Infinity;
-
-                        for (let i = startState.textIdx; i < this.output.texts.length; i++) {
-                            const t = this.output.texts[i];
-                            if (t.col === col && (t.sectionIdx === sIdx || t.sectionIdx === undefined)) { items.texts.push(t); maxY = Math.max(maxY, t.y + (t.size || 0)); }
-                        }
-                        for (let i = startState.lineIdx; i < this.output.lines.length; i++) {
-                            const l = this.output.lines[i];
-                            if (l.col === col && (l.sectionIdx === sIdx || l.sectionIdx === undefined)) { items.lines.push(l); maxY = Math.max(maxY, l.endY); }
-                        }
-                        for (let i = startState.imgIdx; i < this.output.images.length; i++) {
-                            const img = this.output.images[i];
-                            if (!img.stretch && img.startCol === col && (img.sectionIdx === sIdx || img.sectionIdx === undefined)) { items.images.push(img); maxY = Math.max(maxY, img.y + img.h); }
-                        }
+                        const sectionItems = colsToShift.sections.get(sIdx) || { texts: [], lines: [], images: [], minY: Infinity, maxY: -Infinity };
+                        const unsectionedItems = colsToShift.unsectioned;
+                        const items = {
+                            texts: collectAlignmentItems(sectionItems.texts, unsectionedItems.texts),
+                            lines: collectAlignmentItems(sectionItems.lines, unsectionedItems.lines),
+                            images: collectAlignmentItems(sectionItems.images, unsectionedItems.images)
+                        };
+                        const maxY = Math.max(sectionItems.maxY, unsectionedItems.maxY);
                         if (items.texts.length === 0 && items.images.length === 0) continue;
 
                         // Text/image bounds already describe the painted
@@ -3817,10 +4022,7 @@ class LayoutEngine {
                         } else {
                             if (splitsCount > 0) {
                                 let sectionTop = sectionBounds[sIdx].top;
-                                let minY = Infinity;
-                                items.texts.forEach(t => { minY = Math.min(minY, t.y); });
-                                items.lines.forEach(l => { minY = Math.min(minY, l.startY); });
-                                items.images.forEach(img => { minY = Math.min(minY, img.y); });
+                                let minY = Math.min(sectionItems.minY, unsectionedItems.minY);
                                 let contentHeight = maxY - minY;
                                 let desiredTop = currentAlign === 'bottom'
                                     ? sectionBottom - contentHeight
@@ -3964,6 +4166,20 @@ class LayoutEngine {
 }
 
 class PDFRenderer {
+    /** #12：共享度量引擎，避免每个跨页/内容块 new LayoutEngine 只为借用 getPunctMetrics */
+    static _measureEngines = new WeakMap();
+    static getMeasureEngine(config, rotatePunct = true) {
+        let byMode = this._measureEngines.get(config);
+        if (!byMode) { byMode = {}; this._measureEngines.set(config, byMode); }
+        const k = rotatePunct ? 'rot' : 'plain';
+        if (!byMode[k]) {
+            byMode[k] = rotatePunct
+                ? new LayoutEngine({ ...config, format: { ...config.format, rotatePunct: true } })
+                : new LayoutEngine(config);
+        }
+        return byMode[k];
+    }
+
     static getMaxSpreadIdx(layoutData, config) {
         let maxCol = -1;
         if (layoutData.texts && layoutData.texts.length > 0) {
@@ -4005,6 +4221,16 @@ class PDFRenderer {
         const docImageCache = { bg: null, items: {}, job: context };
         const pageRange = options.pageRange || null;
         const shouldRenderPdfPage = (pageNo) => !pageRange || (pageNo >= pageRange.startPage && pageNo <= pageRange.endPage);
+
+        // #11：图片/叠加图按跨页分桶一次，避免每跨页 filter 全量数组
+        const bucket = (arr, keyFn) => {
+            const m = new Map();
+            for (const it of arr || []) { const k = keyFn(it); if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
+            return m;
+        };
+        layoutData.__imagesBySpread = bucket(layoutData.images, im => im.spreadIdx);
+        layoutData.__halfBySpread = bucket(layoutData.halfPageImages, im => Math.floor(im.side / 2));
+        layoutData.__overlaysBySpread = bucket((layoutData.overlayImages || []).filter(im => !im.isCover), im => `${im.spreadIdx}_${im.layer}`);
 
         const spreadDataMap = new Map();
         for (let i = 0; i < (layoutData.texts || []).length; i++) {
@@ -4189,7 +4415,8 @@ class PDFRenderer {
         const texts = spreadData.texts || [];
         for (let i = 0; i < texts.length; i++) {
             const t = texts[i];
-            if (t.type === 'sep') continue;
+            // `space` 是仅用于对齐边界的不可见网格占位，不应进入 PDF 绘制流程。
+            if (t.type === 'sep' || t.type === 'space') continue;
 
             currentSpreadTexts.push(t);
 
@@ -4269,18 +4496,29 @@ class PDFRenderer {
             [[x + r, pdfBottom + r], [x + w - r, pdfBottom + r], [x + r, pdfBottom + h - r], [x + w - r, pdfBottom + h - r]].forEach(([cx, cy]) => page.drawCircle({ x: cx, y: cy, size: r, color: colors.yinkeBg }));
         });
 
-        currentSpreadTexts.forEach(t => {
+        // #8：按 (col, mergeRef, hCharSpacing) 记忆列几何与合并偏移
+        const geoMemo = new Map();
+        const getTextGeo = (t) => {
+            const isSmall = t.type === 'note' || (typeof t.type === 'string' && t.type.startsWith('small_'));
+            const useH = !isSmall && t.hCharSpacing !== null && t.hCharSpacing !== undefined && !!t.mergeRef;
+            const key = `${t.col}|${t.mergeRef ? `${t.mergeRef.startCol}_${t.mergeRef.span}_${t.mergeRef.usedCols ?? ''}` : ''}|${useH ? t.hCharSpacing : ''}`;
+            let g = geoMemo.get(key);
+            if (g) return g;
             const { baseX, colW } = layoutData.getColGeometry(t.col);
-
             let shiftX = 0, hOffset = 0;
-            if (t.type !== 'note' && !t.type?.startsWith('small_') && t.hCharSpacing !== null && t.hCharSpacing !== undefined && t.mergeRef) {
+            if (useH) {
                 const targetColStep = F * t.hCharSpacing;
                 shiftX = getMergeCenterShift(t.mergeRef, colW, targetColStep);
-                const currentRelativeCol = t.col - t.mergeRef.startCol;
-                hOffset = currentRelativeCol * (colW - targetColStep);
+                hOffset = (t.col - t.mergeRef.startCol) * (colW - targetColStep);
             } else {
                 shiftX = getMergeCenterShift(t.mergeRef, colW);
             }
+            g = { baseX, colW, shiftX, hOffset };
+            geoMemo.set(key, g);
+            return g;
+        };
+        currentSpreadTexts.forEach(t => {
+            const { baseX, colW, shiftX, hOffset } = getTextGeo(t);
 
             let centerX = Number.isFinite(t.flowCenterX)
                 ? t.flowCenterX
@@ -4454,12 +4692,23 @@ class PDFRenderer {
             }
         }
 
+        // #14：merges 按列建索引一次，跨页复用
+        if (!layoutData.__mergeIndex && layoutData.merges) {
+            const idx = new Map();
+            for (const m of layoutData.merges) {
+                for (let c = m.startCol; c + 1 < m.startCol + m.span; c++) {
+                    if (!idx.has(c)) idx.set(c, { full: false, local: [] });
+                    const e = idx.get(c);
+                    if (!m.local) e.full = true; else e.local.push({ startY: m.topY, endY: m.bottomY });
+                }
+            }
+            layoutData.__mergeIndex = idx;
+        }
         const getLineHiddenSegments = (col) => {
-            const full = layoutData.merges?.some(m => !m.local && col >= m.startCol && (col + 1) < (m.startCol + m.span));
-            if (full) return [{ full: true }];
-            return (layoutData.merges || [])
-                .filter(m => m.local && col >= m.startCol && (col + 1) < (m.startCol + m.span))
-                .map(m => ({ startY: m.topY, endY: m.bottomY }));
+            const e = layoutData.__mergeIndex?.get(col);
+            if (!e) return [];
+            if (e.full) return [{ full: true }];
+            return e.local;
         };
         const drawSegmentedVerticalLine = (x, y0, y1, hiddenSegments) => {
             if (!hiddenSegments?.length) {
@@ -4524,6 +4773,7 @@ class PDFRenderer {
         }
     }
 
+    static _centerPlanCache = new WeakMap();
     static async drawCenterElements(page, config, colors, cx, cw, spreadIdx, typeR, typeL, layoutData, mainF, doc, cache) {
         const elements = config.page.centerElements || [];
         if (!elements.length) return;
@@ -4533,6 +4783,8 @@ class PDFRenderer {
         const innerY = config.page.margin.b + offset;
         const innerTopY = config.page.h - config.page.margin.t - offset;
         const availableH = innerTopY - innerY;
+        // #13：fixedH / totalRatio 与配置有关、与页无关，按 config 缓存一次
+        let plan = this._centerPlanCache.get(config);
         // tailLine 是旧工程字段；新工程可分别控制直线与 V 线。
         // 未出现新字段时，两种线均继承旧开关，确保旧工程外观不变。
         const getTailLineConfig = (el) => {
@@ -4556,23 +4808,24 @@ class PDFRenderer {
             const lineSpace = (showStraight ? straightSpan : 0) + (showV ? vSpan : 0);
             return { showStraight, showV, straightOffset, straightWidth, straightSpan, vOffset, vWidth, vSpan, lineSpace, lineCount };
         };
-        let fixedH = 0;
-        let totalRatio = 0;
-        for (const el of elements) {
-            fixedH += ((Number(el.gapTop) || 0) + (Number(el.gapBottom) || 0)) * MM_TO_PT;
-            if (el.type === 'topTail' || el.type === 'bottomTail') {
-                fixedH += (Number(el.height) || 10) * MM_TO_PT;
-                const isCustom = el.styleMode === 'custom' && el.svgData;
-                if (!isCustom) {
-                    const tailLines = getTailLineConfig(el);
-                    fixedH += tailLines.lineSpace;
+        if (!plan) {
+            let fixedH = 0, totalRatio = 0;
+            for (const el of elements) {
+                fixedH += ((Number(el.gapTop) || 0) + (Number(el.gapBottom) || 0)) * MM_TO_PT;
+                if (el.type === 'topTail' || el.type === 'bottomTail') {
+                    fixedH += (Number(el.height) || 10) * MM_TO_PT;
+                    const isCustom = el.styleMode === 'custom' && el.svgData;
+                    if (!isCustom) fixedH += getTailLineConfig(el).lineSpace;
                 }
+                else if (el.type === 'singleLine') fixedH += Math.max(mmToPt(el.lineWidth, 0.35), 0.5) + 1;
+                else if (el.type === 'doubleLine') fixedH += Math.max(mmToPt(el.lineWidth, 0.35), 0.5) * 2 + 3;
+                else if (el.type === 'elephantTrunk') fixedH += (Number(el.height) || 20) * MM_TO_PT;
+                else if (el.type === 'contentBlock') totalRatio += Number(el.heightRatio) || 10;
             }
-            else if (el.type === 'singleLine') fixedH += Math.max(mmToPt(el.lineWidth, 0.35), 0.5) + 1;
-            else if (el.type === 'doubleLine') fixedH += Math.max(mmToPt(el.lineWidth, 0.35), 0.5) * 2 + 3;
-            else if (el.type === 'elephantTrunk') fixedH += (Number(el.height) || 20) * MM_TO_PT;
-            else if (el.type === 'contentBlock') totalRatio += Number(el.heightRatio) || 10;
+            plan = { fixedH, totalRatio };
+            this._centerPlanCache.set(config, plan);
         }
+        const { fixedH, totalRatio } = plan;
         const remainingH = Math.max(0, availableH - fixedH);
         let currentY = innerTopY;
         for (let i = 0; i < elements.length; i++) {
@@ -4919,7 +5172,7 @@ class PDFRenderer {
 
         const blockH = topY - botY;
         const centerX = cx + cw / 2;
-        const tempEngine = new LayoutEngine({ ...config, format: { ...config.format, rotatePunct: true } });
+        const tempEngine = this.getMeasureEngine(config, true);
         const verticalSpacing = Number.isFinite(Number(charSpacing)) ? Number(charSpacing) : 0;
         const spacingCount = Math.max(0, tokens.length - 1);
         const tokenHeight = (tk, sz) => {
@@ -5006,7 +5259,7 @@ class PDFRenderer {
     }
 
     static async drawHalfPageImages(page, spreadIdx, layoutData, config, doc, cache) {
-        const imgs = layoutData.halfPageImages?.filter(im => Math.floor(im.side / 2) === spreadIdx);
+        const imgs = layoutData.__halfBySpread ? layoutData.__halfBySpread.get(spreadIdx) : layoutData.halfPageImages?.filter(im => Math.floor(im.side / 2) === spreadIdx);
         if (!imgs?.length) return;
 
         const cx = config.page.w;
@@ -5082,7 +5335,7 @@ class PDFRenderer {
     }
 
     static async drawLayoutImages(page, spreadIdx, layoutData, config, doc, cache) {
-        const imgs = layoutData.images?.filter(im => im.spreadIdx === spreadIdx);
+        const imgs = layoutData.__imagesBySpread ? layoutData.__imagesBySpread.get(spreadIdx) : layoutData.images?.filter(im => im.spreadIdx === spreadIdx);
         if (!imgs?.length) return;
         for (const im of imgs) {
             const embImg = await this._embedImage(doc, im.id, cache);
@@ -5136,7 +5389,7 @@ class PDFRenderer {
     }
 
     static async drawOverlayImages(page, spreadIdx, layoutData, config, doc, cache, layer) {
-        const overlays = layoutData.overlayImages?.filter(im => !im.isCover && im.spreadIdx === spreadIdx && im.layer === layer);
+        const overlays = layoutData.__overlaysBySpread ? layoutData.__overlaysBySpread.get(`${spreadIdx}_${layer}`) : layoutData.overlayImages?.filter(im => !im.isCover && im.spreadIdx === spreadIdx && im.layer === layer);
         if (!overlays?.length) return;
 
         for (const im of overlays) {
@@ -5309,7 +5562,7 @@ class PDFRenderer {
                 const lines = kanshuRawText.split('\n').filter(l => l.trim().length > 0);
                 if (lines.length > 0) {
                     let kSize = config.fonts.kanshu.size, lineGap = kSize * 0.5;
-                    const tempEngine = new LayoutEngine({ ...config, format: { ...config.format, rotatePunct: true } });
+                    const tempEngine = this.getMeasureEngine(config, true);
 
                     const getStrH = (str, sz, gap) => {
                         let h = 0;
@@ -5410,7 +5663,7 @@ class PDFRenderer {
             }
 
             const elements = config.cover.elements || [];
-            const tempEngine = new LayoutEngine(config);
+            const tempEngine = this.getMeasureEngine(config, false);
 
             let scale = 1;
             let pX = config.cover.padX, pY = config.cover.padY;
@@ -5638,7 +5891,7 @@ class PDFRenderer {
 
     static drawVerticalText(page, textStr, refY, align, font, size, color, centerX, config, lineGap = 0) {
         if (!textStr) return 0;
-        const tempEngine = new LayoutEngine({ ...config, format: { ...config.format, rotatePunct: true } });
+        const tempEngine = this.getMeasureEngine(config, true);
         let totalH = 0, tokens = [];
 
         const parts = textStr.split(/(〔.*?〕)/);
@@ -5768,7 +6021,7 @@ class PDFRenderer {
         const padY = earF * (config.page.earPadY || 1.2);
         const padX = earF * (config.page.earPadX || 0.4);
 
-        const tempEngine = new LayoutEngine({ ...config, format: { ...config.format, rotatePunct: true } });
+        const tempEngine = this.getMeasureEngine(config, true);
         let totalH = 0;
         for (let char of textStr) {
             totalH += tempEngine.getPunctMetrics(char, earF, 0, font).advanceY;
@@ -5817,6 +6070,66 @@ class PDFRenderer {
 }
 
 class RenderPipeline {
+    static _tocPreviewCache = null;
+
+    static getTocStructureKey(rawText = '') {
+        // Chapter headings and explicit page breaks determine the directory
+        // structure. Body-only edits keep this key stable, allowing a local
+        // editor preview to reuse the last known directory page values.
+        return String(rawText ?? '')
+            .replace(/\r\n?/g, '\n')
+            .split('\n')
+            .filter(line => line.includes('#') || /^\s*[%~`]/.test(line))
+            .join('\n');
+    }
+
+    static getTocCacheKey(rawText, config, context) {
+        const page = config.page || {};
+        const pageKey = {
+            w: page.w, h: page.h, spreadW: page.spreadW, cols: page.cols, centerW: page.centerW,
+            margin: page.margin, padding: page.padding, frameOffset: page.frameOffset,
+            tailH: page.tailH, charSpacing: page.charSpacing, noteColSpacing: page.noteColSpacing,
+            noteFontSizeRatio: page.noteFontSizeRatio, punctOffsetX: page.punctOffsetX,
+            punctOffsetY: page.punctOffsetY, punctScale: page.punctScale,
+            punctAdvanceRatio: page.punctAdvanceRatio, outerPage: page.outerPage,
+            singleFrame: page.singleFrame, singleFrameGap: page.singleFrameGap
+        };
+        const aux = config.aux || {};
+        const auxKey = {
+            tocPrefix: aux.tocPrefix, tocFormat: aux.tocFormat,
+            tocSinglePageNumber: aux.tocSinglePageNumber,
+            tocFontName: aux.tocFontName, tocFontSize: aux.tocFontSize,
+            tocFontColor: aux.tocFontColor,
+            paiji: aux.paiji, paijiTitleText: aux.paijiTitleText,
+            kanshu: aux.kanshu, kanshuText: aux.kanshuText,
+            kanshuUseImage: aux.kanshuUseImage, kanshuImgId: aux.kanshuImgId
+        };
+        const styles = Object.fromEntries(Object.entries(context?.styles || {}).map(([id, style]) => [id, {
+            name: style?.name, color: style?.color, fontName: style?.fontName,
+            fontSize: style?.fontSize, charSpacing: style?.charSpacing,
+            hCharSpacing: style?.hCharSpacing, horizontalAlign: style?.horizontalAlign,
+            verticalAlign: style?.verticalAlign, allowLarge: style?.allowLarge
+        }]));
+        return JSON.stringify({
+            structure: this.getTocStructureKey(rawText),
+            book: config.book,
+            page: pageKey,
+            fonts: config.fonts,
+            format: config.format,
+            aux: auxKey,
+            styles
+        });
+    }
+
+    static getTocPreviewKey(previewRender) {
+        if (!previewRender?.enabled) return '';
+        return JSON.stringify({
+            cursorParaIdx: Math.max(0, Number.parseInt(previewRender.cursorParaIdx, 10) || 0),
+            before: Math.max(0, Number.parseInt(previewRender.before, 10) || 0),
+            after: Math.max(0, Number.parseInt(previewRender.after, 10) || 0)
+        });
+    }
+
     static async runStage(name, operation) {
         try {
             return await operation();
@@ -5840,6 +6153,7 @@ class RenderPipeline {
         }
         if (!payload.colors || typeof payload.colors !== 'object') throw new Error('颜色配置不完整');
         if (!payload.fontsData?.dict || !payload.fontsData?.map) throw new Error('字体资源配置不完整');
+        this.resolveFontRefs(payload.fontsData);
         return {
             ...payload,
             tocPrependStr: typeof payload.tocPrependStr === 'string' ? payload.tocPrependStr : '',
@@ -5856,10 +6170,22 @@ class RenderPipeline {
         return value instanceof ArrayBuffer || ArrayBuffer.isView(value);
     }
 
+    /** #1：把 fontsData.dict 中的缓存引用还原为真实 buffer；缺失时抛 NEED_FONTS 让主线程补发 */
+    static resolveFontRefs(fontsData) {
+        const missing = FontBufferStore.resolveDict(fontsData.dict);
+        if (missing.length) {
+            const err = new Error('NEED_FONTS');
+            err.code = 'NEED_FONTS';
+            err.missing = missing;
+            throw err;
+        }
+    }
+
     static validatePageDesignInput(payload) {
         if (!payload || typeof payload !== 'object') throw new Error('缺少页面设计参数');
         if (!this.isBinary(payload.baseBytes)) throw new Error('基础 PDF 数据无效');
         if (!payload.config?.page || !payload.fontsData?.dict || !payload.fontsData?.map) throw new Error('页面设计资源配置不完整');
+        this.resolveFontRefs(payload.fontsData);
         return {
             ...payload,
             pageDesigns: payload.pageDesigns || {},
@@ -5876,12 +6202,35 @@ class RenderPipeline {
     }
 
     static createContext(payload) {
-        return new RenderJobContext({
+        const context = new RenderJobContext({
             domValues: payload.domValues,
             imagesData: payload.imagesData,
             customStyles: payload.customStyles,
             customCover: payload.customCover
         });
+        const rawTocFontSize = payload.config?.aux?.tocFontSize;
+        const tocFontSize = rawTocFontSize === null || rawTocFontSize === undefined || rawTocFontSize === ''
+            ? null
+            : Number(rawTocFontSize);
+        const tocFontColor = String(payload.config?.aux?.tocFontColor || '');
+        const tocFontName = String(payload.config?.aux?.tocFontName || '');
+        if (tocFontName || Number.isFinite(tocFontSize) || tocFontColor) {
+            // Keep the internal TOC style id free of layout syntax characters.
+            // Underscores are parsed as emphasis markers inside directory text,
+            // so an id such as "__toc" cannot round-trip through TextParser.
+            context.styles.tocStyle = {
+                name: 'tocStyle',
+                color: tocFontColor,
+                fontName: tocFontName,
+                fontSize: Number.isFinite(tocFontSize) ? Math.max(1, tocFontSize) : null,
+                charSpacing: null,
+                hCharSpacing: null,
+                horizontalAlign: 'center',
+                verticalAlign: 'center',
+                allowLarge: true
+            };
+        }
+        return context;
     }
 
     static async createSession(payload, context = this.createContext(payload)) {
@@ -5999,24 +6348,59 @@ class RenderPipeline {
         const spreadIdx = Math.floor(contentCol / (cols * 2));
         const pageRNumber = PDFRenderer.getAdjustedPageNumber(spreadIdx * 2 + 1, config);
         const pageLNumber = PDFRenderer.getAdjustedPageNumber(spreadIdx * 2 + 2, config);
+        const tocSinglePageNumber = !!config.aux?.tocSinglePageNumber;
         const pageNumber = PDFRenderer.getAdjustedPageNumber(
-            config.page.outerPage ? Math.floor(contentCol / cols) + 1 : spreadIdx + 1,
+            tocSinglePageNumber ? Math.floor(contentCol / cols) + 1 : spreadIdx + 1,
             config
         );
         return { pageNumber, pageLNumber, pageRNumber, volumeNumber };
     }
 
-    static buildTocPrefix(rawText, config, context, tocPrependStr = '') {
-        if (!config.aux.toc) return tocPrependStr;
+    static buildTocPrefix(rawText, config, context, tocPrependStr = '', previewRender = null) {
+        if (!config.aux.toc) {
+            this._tocPreviewCache = null;
+            return tocPrependStr;
+        }
 
-        const tempParas = TextParser.tokenize(rawText, config, context);
-        const chapters = new LayoutEngine(config, context).calculate(tempParas).chapters || [];
+        const previewKey = this.getTocPreviewKey(previewRender);
+        const cacheKey = this.getTocCacheKey(rawText, config, context);
+        const cachedPreview = previewRender?.enabled && this._tocPreviewCache?.key === cacheKey
+            ? this._tocPreviewCache
+            : null;
+        let chapters;
+        if (cachedPreview && Array.isArray(cachedPreview.chapters)) {
+            chapters = cachedPreview.chapters.map(chapter => ({ title: chapter.title }));
+        } else {
+            const tempParas = TextParser.tokenize(rawText, config, context);
+            // A cache miss is deliberately calculated in full. This keeps the
+            // first preview, and previews after structural/config changes,
+            // correct; repeated body edits take the bounded fast path below.
+            chapters = new LayoutEngine(config, context).calculate(tempParas).chapters || [];
+        }
+        context._tocReuse = null;
         const specialSides = (config.aux.paiji ? 1 : 0) + (config.aux.kanshu ? 1 : 0);
         const prefixTemplate = Object.hasOwn(config.aux, 'tocPrefix')
             ? config.aux.tocPrefix
             : '#目录\n\n#${title}\n\n';
         const formatTemplate = config.aux.tocFormat || '=@${volume}!=第${page}页@';
         const staticPrefix = `!#目录!\n${this.resolveTocTemplate(prefixTemplate, config)}`;
+        const rawTocFontSize = config.aux.tocFontSize;
+        const tocFontSize = rawTocFontSize === null || rawTocFontSize === undefined || rawTocFontSize === ''
+            ? null
+            : Number(rawTocFontSize);
+        const hasTocStyle = !!config.aux.tocFontName || Number.isFinite(tocFontSize) || !!config.aux.tocFontColor;
+        const styleTocEntry = value => {
+            if (!hasTocStyle) return String(value || '');
+            const line = String(value || '');
+            const controls = TextParser.consumeControlPrefix(line);
+            let prefixLength = line.length - controls.text.length;
+            const marker = controls.text.match(/^([!！]?[+\-:]?[=≈≡]+&*[+\-:]?)/);
+            if (marker) prefixLength += marker[1].length;
+            const prefix = line.slice(0, prefixLength);
+            const body = line.slice(prefixLength);
+            return body ? `${prefix}<STYLE:tocStyle>${body}</STYLE>` : line;
+        };
+        const styleTocEntries = entries => String(entries || '').split('\n').map(styleTocEntry).join('\n');
         const joinPrefixAndEntries = (prefix, entries) => {
             if (!prefix) return entries;
             if (!entries) return prefix;
@@ -6029,16 +6413,24 @@ class RenderPipeline {
                 : `${text}${text.endsWith('\n') ? '' : '\n'}%`;
         };
 
-        let pageValues = chapters.map((chapter, index) => ({
-            volume: chapter.title,
-            volumeNumber: index + 1,
-            pageNumber: 1,
-            pageLNumber: 1,
-            pageRNumber: 1
-        }));
+        let pageValues = chapters.map((chapter, index) => {
+            const cachedValues = cachedPreview?.pageValues?.[index];
+            return {
+                volume: chapter.title,
+                volumeNumber: index + 1,
+                pageNumber: Number.isFinite(cachedValues?.pageNumber) ? cachedValues.pageNumber : 1,
+                pageLNumber: Number.isFinite(cachedValues?.pageLNumber) ? cachedValues.pageLNumber : 1,
+                pageRNumber: Number.isFinite(cachedValues?.pageRNumber) ? cachedValues.pageRNumber : 1
+            };
+        });
         let renderedToc = staticPrefix;
 
-        for (let pass = 0; pass < 4; pass++) {
+        // On a repeated editor preview, probe only through the requested page
+        // window and reuse the probe layout for the final calculation. A full
+        // generation or cache miss retains the original four-pass convergence.
+        const probePreview = cachedPreview ? previewRender : null;
+        const maxPasses = cachedPreview ? 2 : 4;
+        for (let pass = 0; pass < maxPasses; pass++) {
             const entries = chapters.map((chapter, index) => {
                 const values = pageValues[index] || { volume: chapter.title, volumeNumber: index + 1 };
                 return this.resolveTocTemplate(formatTemplate, config, {
@@ -6047,7 +6439,7 @@ class RenderPipeline {
                     volumeNumber: index + 1
                 });
             }).join('\n');
-            renderedToc = appendDirectoryBreak(joinPrefixAndEntries(staticPrefix, entries));
+            renderedToc = appendDirectoryBreak(joinPrefixAndEntries(staticPrefix, styleTocEntries(entries)));
 
             if (!chapters.length) break;
             const prefixParas = TextParser.tokenize(renderedToc, config, context);
@@ -6055,7 +6447,15 @@ class RenderPipeline {
                 ? `${renderedToc}${renderedToc.endsWith('\n') ? '' : '\n'}${rawText}`
                 : rawText;
             const probeParas = TextParser.tokenize(probeText, config, context);
-            const probeLayout = new LayoutEngine(config, context).calculate(probeParas);
+            // 传入目录段数，使探测排版与最终排版完全一致（便于 #2 复用）
+            const probeLayout = new LayoutEngine(config, context).calculate(probeParas, probePreview, prefixParas.length);
+            // #2：记录本轮探测；若最终目录与之一致，可直接复用为最终布局。
+            context._tocReuse = {
+                toc: renderedToc,
+                layout: probeLayout,
+                tocParas: prefixParas.length,
+                previewKey
+            };
             const rawStartCol = probeLayout.paraStarts?.[prefixParas.length]?.col ?? Infinity;
             const rawChapters = (probeLayout.chapters || []).filter(chapter => Number(chapter.col) >= rawStartCol);
             const nextValues = chapters.map((chapter, index) => {
@@ -6078,15 +6478,33 @@ class RenderPipeline {
                 config,
                 { ...(pageValues[index] || {}), volume: chapter.title, volumeNumber: index + 1 }
             )).join('\n');
-            renderedToc = appendDirectoryBreak(joinPrefixAndEntries(staticPrefix, entries));
+            renderedToc = appendDirectoryBreak(joinPrefixAndEntries(staticPrefix, styleTocEntries(entries)));
         }
+
+        this._tocPreviewCache = {
+            key: cacheKey,
+            chapters: chapters.map(chapter => ({ title: chapter.title })),
+            pageValues: pageValues.map(values => ({
+                pageNumber: values.pageNumber,
+                pageLNumber: values.pageLNumber,
+                pageRNumber: values.pageRNumber
+            }))
+        };
 
         return renderedToc ? `${renderedToc}${renderedToc.endsWith('\n') ? '' : '\n'}` : '';
     }
 
     static calculateLayout(rawText, tocPrefix, config, context, previewRender) {
-        const paragraphs = TextParser.tokenize(tocPrefix + rawText, config, context);
-        const currentTocParasCount = tocPrefix ? TextParser.tokenize(tocPrefix, config, context).length : 0;
+        const reuse = context?._tocReuse;
+        const normalizedPrefix = tocPrefix || '';
+        if (context) context._tocReuse = null;
+        // #2：目录探测最后一轮已经是"最终目录 + 正文"的排版结果，直接复用。
+        if (reuse && reuse.layout && reuse.previewKey === this.getTocPreviewKey(previewRender) &&
+            `${reuse.toc}${reuse.toc.endsWith('\n') ? '' : '\n'}` === normalizedPrefix) {
+            return { layoutData: reuse.layout, currentTocParasCount: reuse.tocParas };
+        }
+        const paragraphs = TextParser.tokenize(normalizedPrefix + rawText, config, context);
+        const currentTocParasCount = normalizedPrefix ? TextParser.tokenize(normalizedPrefix, config, context).length : 0;
         const layoutData = new LayoutEngine(config, context).calculate(paragraphs, previewRender, currentTocParasCount);
         return { layoutData, currentTocParasCount };
     }
@@ -6186,6 +6604,7 @@ class WorkerCommands {
             });
             WorkerRuntime.post('APPLY_DESIGNS_SUCCESS', { pdfBytes: finalPdfBytes }, [finalPdfBytes.buffer]);
         } catch (error) {
+            if (error?.code === 'NEED_FONTS') { WorkerRuntime.post('NEED_FONTS', { missing: error.missing }); return; }
             WorkerRuntime.post('ERROR', { message: RenderPipeline.getErrorMessage(error) });
         }
     }
@@ -6246,7 +6665,7 @@ class WorkerCommands {
             WorkerRuntime.post('PROGRESS', { percent: 25, text: '分析文章结构...', detail: '正在模拟排版以提取章节与页码' });
             finalTocPrependStr = await RenderPipeline.runStage(
                 '目录预分析',
-                () => RenderPipeline.buildTocPrefix(rawText, renderConfig, context, tocPrependStr)
+                () => RenderPipeline.buildTocPrefix(rawText, renderConfig, context, tocPrependStr, previewRender)
             );
         }
 
@@ -6265,27 +6684,30 @@ class WorkerCommands {
             () => PDFRenderer.render(layoutData, renderConfig, colors, doc, fonts, { pageRange, context })
         );
         delete layoutData.getColGeometry;
+        delete layoutData.__imagesBySpread; delete layoutData.__halfBySpread; delete layoutData.__overlaysBySpread; delete layoutData.__mergeIndex;
 
         const basePdfBytes = pdfBytes;
         let finalPdfBytes = basePdfBytes;
 
         if (pageDesigns && Object.keys(pageDesigns).length > 0) {
             EventBus.emit('progress', { text: '合成页面设计...', percent: 85, detail: '附加自定义页面设计' });
+            // #4：直接在同一个 doc 上叠加页面设计，复用已嵌入字体，不再 load+重新嵌入字体+二次 save
             finalPdfBytes = await RenderPipeline.runStage(
                 '页面设计合成',
-                () => RenderPipeline.applyPageDesigns(
-                    basePdfBytes,
-                    renderConfig,
-                    pageDesigns,
-                    fontsData,
-                    imagesData,
-                    layoutData,
-                    context,
-                    {
-                        sourceStartPdfPage: pageRange?.startPage || 1,
-                        sourceTotalPdfPages: previewMeta?.totalPages
-                    }
-                )
+                async () => {
+                    await PageDesignRenderer.applyDesignsToDoc(
+                        doc, renderConfig, pageDesigns, fonts, { items: {}, job: context }, imagesData, layoutData,
+                        { sourceStartPdfPage: pageRange?.startPage || 1, sourceTotalPdfPages: previewMeta?.totalPages, freshContentStream: true }
+                    );
+                    // 二次 save 时 pdf-lib 会为“已修改”的子集字体重新注册 CIDFont/FontDescriptor/FontFile 对象，
+                    // 旧对象会成为孤儿仍被写入文件（体积膨胀）。这里先记录旧引用，flush 后删除再 save。
+                    const stale = Utils.collectFontSubObjectRefs(doc);
+                    try {
+                        await doc.flush();                      // 先重嵌入被改动的字体子集
+                        Utils.deleteStaleFontSubObjects(doc, stale); // 再移除旧子对象，避免孤儿对象写入文件
+                        return await doc.save();
+                    } catch (error) { Utils.logDocumentSaveFontFailure(error); throw error; }
+                }
             );
         }
 
@@ -6299,6 +6721,7 @@ class WorkerCommands {
         );
 
     } catch (error) {
+        if (error?.code === 'NEED_FONTS') { WorkerRuntime.post('NEED_FONTS', { missing: error.missing }); return; }
         WorkerRuntime.post('ERROR', { message: RenderPipeline.getErrorMessage(error) });
     } finally {
         context?.dispose();

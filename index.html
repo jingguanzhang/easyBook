@@ -1839,6 +1839,18 @@
                   </label>
                 </div>
               </div>
+                <div class="form-row">
+                <label class="form-label" for="tocSinglePageNumber" title="开启后，目录中的 ${page} 按正文实际单面顺序编号；关闭时按跨页编号。">
+                  单面页码
+                </label>
+                <div class="form-control flex justify-end">
+                  <label class="toggle-switch" title="使用正文实际单面页码">
+                    <input id="tocSinglePageNumber" type="checkbox" />
+                    <span class="toggle-slider">
+                    </span>
+                  </label>
+                </div>
+              </div>
 
               <div class="form-row">
                 <div class="form-label flex items-start pt-2">
@@ -1854,6 +1866,27 @@
                 <div class="form-control flex flex-col">
                   <textarea id="tocFormatText" rows="2" class="form-control form-input-gu w-full px-2 py-1.5 text-xs leading-relaxed resize-y" autocomplete="off">==@${volume}!=第${page}页@</textarea>
                   <p class="text-xs text-yj-fade leading-relaxed">上框为目录前置内容，下框为每个章节的目录格式。支持排版控制符和 <code class="text-zheshi">${title}</code>、<code class="text-zheshi">${volume}</code>、<code class="text-zheshi">${page}</code> 等变量。</p>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="tocFontSelect">目录字体</label>
+                <select id="tocFontSelect" data-action="check-load-fonts" data-fontSelect="toc" class="form-control form-input-gu form-select-gu px-2 py-1.5 text-sm truncate">
+                  <option value="">默认字体</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="tocFontSize">目录字号(pt)</label>
+                <input id="tocFontSize" class="form-control form-input-gu px-2 py-1.5 text-sm" type="number" min="1" step="0.5" placeholder="跟随正文" />
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="tocFontColor">文字颜色</label>
+                <div class="form-control flex items-center justify-end gap-2">
+                  <span class="text-xs text-yj-fade">自定义</span>
+                  <label class="toggle-switch" title="启用目录自定义文字颜色">
+                    <input id="tocFontColorEnabled" type="checkbox" data-action-change="toggle-toc-font-color" />
+                    <span class="toggle-slider"></span>
+                  </label>
+                  <input id="tocFontColor" class="form-control h-8 rounded-sm" type="color" value="#1a1a1a" data-action="schedule-auto-regen" disabled />
                 </div>
               </div>
             </div>
@@ -4742,6 +4775,10 @@
             toc: chk('ifToc'),
             tocPrefix: str('tocPrefixText'),
             tocFormat: str('tocFormatText') || '==@${volume}!=第${page}页@',
+            tocFontName: str('tocFontSelect'),
+            tocFontSize: Utils.getStr('tocFontSize') === '' ? null : Math.max(1, num('tocFontSize')),
+            tocFontColor: chk('tocFontColorEnabled') ? str('tocFontColor') : null,
+            tocSinglePageNumber: chk('tocSinglePageNumber'),
             paiji: chk('ifPaiji'), paijiTitleText: str('paijiTitleText'), paijiTR: str('paijiTopRight'), paijiBL: str('paijiBottomLeft'),
             kanshu: chk('ifKanshu'), kanshuText: str('kanshuText'), kanshuUseImage: chk('kanshuUseImage'), kanshuImgId: str('kanshuImgSelect'),
             kanshuOuterBorder: chk('ifKanshuOuterBorder'),
@@ -5203,10 +5240,33 @@
         FontSearchSelect.refreshAll();
       }
 
-      static extractTtfFromTtc(buffer) {
+      // 🔽 修复点 2：接收 targetName 参数
+      static extractTtfFromTtc(buffer, targetName) {
         const dv = new DataView(buffer);
         if (dv.getUint32(0) !== 0x74746366) return buffer;
-        const offsetTable = dv.getUint32(12), numTables = dv.getUint16(offsetTable + 4);
+        
+        let offsetTable = dv.getUint32(12); // 默认回退为第一个字体
+        
+        // 🔽 修复点 3：通过 fontkit 解析 TTC 头部，寻找匹配名字的字体偏移
+        if (targetName && window.fontkit) {
+            try {
+                const collection = window.fontkit.create(new Uint8Array(buffer));
+                if (collection && collection.fonts) {
+                    for (let i = 0; i < collection.fonts.length; i++) {
+                        const f = collection.fonts[i];
+                        if (f.fullName === targetName || f.postscriptName === targetName || f.familyName === targetName) {
+                            // 修正 OffsetTable 指针到匹配的字体
+                            offsetTable = dv.getUint32(12 + i * 4);
+                            break;
+                        }
+                    }
+                }
+            } catch (e) {
+                console.warn('fontkit 解析 TTC 失败', e);
+            }
+        }
+
+        const numTables = dv.getUint16(offsetTable + 4);
         let totalSize = 12 + numTables * 16;
         const tables = [];
         for (let i = 0; i < numTables; i++) {
@@ -5775,7 +5835,7 @@
         this.sequence = 0;
 
         this.worker.addEventListener('message', event => this.handleMessage(event.data || {}));
-        this.worker.addEventListener('error', event => this.failAll(new Error(event.message || '渲染线程意外终止')));
+        this.worker.addEventListener('error', event => { FontRefCache.reset(); this.failAll(new Error(event.message || '渲染线程意外终止')); });
         this.worker.addEventListener('messageerror', () => this.failAll(new Error('渲染线程返回了无法解析的数据')));
       }
 
@@ -5784,7 +5844,7 @@
         const expectedType = WorkerClient.successTypes[type];
         if (!expectedType) return Promise.reject(new Error(`不支持的渲染命令：${type}`));
         return new Promise((resolve, reject) => {
-          this.requests.set(requestId, { resolve, reject, type, expectedType });
+          this.requests.set(requestId, { resolve, reject, type, expectedType, payload });
           try {
             this.worker.postMessage({ requestId, type, payload });
           } catch (error) {
@@ -5792,6 +5852,26 @@
             reject(error);
           }
         });
+      }
+
+      /**
+       * #1：Worker 字体缓存未命中时会返回 NEED_FONTS，这里把缺失字体的真实 buffer
+       * （附带签名，供 Worker 入库）补进 payload 后重发同一请求。
+       */
+      resendWithFonts(requestId, request, missing) {
+        const dict = request.payload?.fontsData?.dict || {};
+        for (const { key, sig } of missing || []) {
+          const buf = FontRefCache.getBuffer(sig);
+          if (buf) dict[key] = { __sig: sig, buffer: buf };
+        }
+        // 仍无法提供的字体：让 Worker 回退默认字体
+        for (const [k, v] of Object.entries(dict)) if (v && v.__ref) delete dict[k];
+        try {
+          this.worker.postMessage({ requestId, type: request.type, payload: request.payload });
+        } catch (error) {
+          this.requests.delete(requestId);
+          request.reject(error);
+        }
       }
 
       handleMessage(message) {
@@ -5804,6 +5884,10 @@
             percent: message.percent,
             detail: message.detail
           });
+          return;
+        }
+        if (message.type === 'NEED_FONTS') {
+          this.resendWithFonts(message.requestId, request, message.missing);
           return;
         }
 
@@ -5825,8 +5909,81 @@
       }
     }
 
+    /**
+     * #1：主线程字体引用缓存。为每个字体 buffer 计算稳定签名（长度 + 采样哈希），
+     * 生成时只向 Worker 发送 { __ref, sig }；Worker 缓存未命中才补发真实 buffer。
+     */
+    const FontRefCache = {
+      _sigByBuffer: new WeakMap(),
+      _bufferBySig: new Map(),
+      _sentSigs: new Set(),
+      sigOf(buffer) {
+        if (!buffer) return null;
+        const view = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        let sig = this._sigByBuffer.get(buffer);
+        if (sig) return sig;
+        // FNV-1a 采样哈希：头 64KB + 尾 64KB + 等距 256 个采样点，足以区分不同字体文件
+        let h = 0x811c9dc5 >>> 0;
+        const mix = b => { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; };
+        const n = view.length, head = Math.min(n, 65536);
+        for (let i = 0; i < head; i++) mix(view[i]);
+        for (let i = Math.max(head, n - 65536); i < n; i++) mix(view[i]);
+        const step = Math.max(1, Math.floor(n / 256));
+        for (let i = 0; i < n; i += step) mix(view[i]);
+        sig = `${n}-${h.toString(16)}`;
+        this._sigByBuffer.set(buffer, sig);
+        this._bufferBySig.set(sig, buffer);
+        return sig;
+      },
+      getBuffer(sig) { return this._bufferBySig.get(sig) || null; },
+      /** 把 dict 中的 buffer 替换为引用；首次出现的字体直接带 buffer + 签名发送 */
+      toRefs(dict) {
+        const out = {};
+        for (const [key, buf] of Object.entries(dict || {})) {
+          if (!buf) continue;
+          const sig = this.sigOf(buf);
+          if (this._sentSigs.has(sig)) out[key] = { __ref: true, sig };
+          else { out[key] = { __sig: sig, buffer: buf }; this._sentSigs.add(sig); }
+        }
+        return out;
+      },
+      /** Worker 被重建（如异常终止）时调用，强制下次全量发送 */
+      reset() { this._sentSigs.clear(); }
+    };
+
     const FontProbe = Object.freeze({
+      _cache: new Map(),
       build(rawText = '', config = {}, pageDesigns = {}) {
+        // #16：全文去重结果按（文本长度 + 采样哈希 + 配置关键项）缓存
+        const text = String(rawText || '');
+        // 对全文做 FNV-1a（1MB 文本约几毫秒），保证任意单字修改都会使缓存失效
+        let h = 0x811c9dc5 >>> 0, h2 = 0x9747b28c >>> 0;
+        for (let i = 0; i < text.length; i++) {
+          const c = text.charCodeAt(i);
+          h ^= c; h = Math.imul(h, 0x01000193) >>> 0;
+          h2 = (Math.imul(h2 ^ c, 0x5bd1e995) + i) >>> 0;
+        }
+        h = (h ^ h2) >>> 0;
+        // 除正文外，所有会进入探测文本的配置字段都参与 key，保证缓存结果与实时计算完全一致
+        const extra = JSON.stringify([
+          config.format?.noComma ? 1 : 0, config.format?.onlyPeriod ? 1 : 0,
+          config.book?.title, config.book?.author, config.book?.tanghao,
+          ['tocPrefix', 'tocFormat', 'paijiTitleText', 'paijiTR', 'paijiBL', 'kanshuText'].map(k => config.aux?.[k]),
+          (config.page?.centerElements || []).map(e => e?.text),
+          (config.cover?.elements || []).map(e => e?.text),
+          Object.values(pageDesigns || {}).map(d => [
+            (d?.vectorObjects || []).map(o => [o?.text, o?.tableCells]),
+            (d?.json?.objects || []).map(o => [o?.text, o?.tableCells])
+          ])
+        ]);
+        const cacheKey = `${text.length}-${h.toString(16)}-${extra.length}-${extra.slice(0, 2000)}`;
+        if (this._cache.has(cacheKey)) return this._cache.get(cacheKey);
+        const result = this._buildUncached(text, config, pageDesigns);
+        if (this._cache.size > 8) this._cache.delete(this._cache.keys().next().value);
+        this._cache.set(cacheKey, result);
+        return result;
+      },
+      _buildUncached(rawText = '', config = {}, pageDesigns = {}) {
         const parts = [];
         const standardPunctuation = new Set(Array.from('，。、；：！？（）〔〕【】「」『』《》〈〉——……·'));
         const normalize = value => {
@@ -5953,8 +6110,7 @@
         } catch (e) { console.warn("无法加载图标字体", e); }
         return this.iconFontBufferCache;
       }
-
-      static async getFontBuffer(fontFullName) {
+static async getFontBuffer(fontFullName) {
         if (fontFullName) {
           const requestedName = String(fontFullName);
           const resolvedName = FontManager._fontNameAliases.get(requestedName) || requestedName;
@@ -5971,7 +6127,8 @@
             try {
               if (typeof fontData.blob !== 'function') throw new Error('字体数据不可读取');
               const rawBuffer = await (await fontData.blob()).arrayBuffer();
-              const buf = FontManager.extractTtfFromTtc(rawBuffer);
+              
+              const buf = FontManager.extractTtfFromTtc(rawBuffer, resolvedName);
               this.customFontBufferCache.set(resolvedName, buf);
               return buf;
             }
@@ -6097,6 +6254,10 @@
             centerContentFonts: {}
           };
 
+          if (config.aux.toc && config.aux.tocFontName) {
+            fontsMap.styleFonts[config.aux.tocFontName] = await loadFontToDict(config.aux.tocFontName);
+          }
+
           AppState.normalizeStyles();
           const styleFontNames = [...new Set(Object.values(AppState.customStyles).map(s => s.fontName).filter(Boolean))];
           for (const fName of styleFontNames) fontsMap.styleFonts[fName] = await loadFontToDict(fName);
@@ -6123,9 +6284,9 @@
           }
           for (const fName of pageDesignFontNames) fontsMap.styleFonts[fName] = await loadFontToDict(fName);
           const fontsData = {
-            dict: fontBufferDict,
+            dict: FontRefCache.toRefs(fontBufferDict),
             map: fontsMap,
-            probeText: FontProbe.build(rawText, config, PageDesignManager.getPageDesigns())
+            probeText: `${FontProbe.build(rawText, config, PageDesignManager.getPageDesigns())}\n${config.aux.toc ? `${config.aux.tocPrefix || ''}\n${config.aux.tocFormat || ''}\n目录第页${config.book.title || ''}0123456789` : ''}`
           };
 
           EventBus.emit('progress', { text: '处理网络图片...', percent: 10, detail: '扫描并拉取远程图片' });
@@ -6801,6 +6962,7 @@
         fontsData.dict['defaultMainFont'] = await BookGenerator.getFontBuffer(renderConfig.fonts.main.name);
         fontsData.map.mainF = 'defaultMainFont';
         fontsData.probeText = FontProbe.build('', renderConfig, pageDesigns);
+        fontsData.dict = FontRefCache.toRefs(fontsData.dict);
 
         const imagesData = { ...AppState.inMemoryImages, ...AppState.urlImages };
         const result = await BookGenerator.getWorkerClient().request('APPLY_DESIGNS', {
@@ -9453,6 +9615,11 @@
           const valEl = Utils.getEl('bgImageOpacityVal');
           if (valEl) valEl.textContent = e.target.value + '%';
         });
+        R.register('toggle-toc-font-color', (e) => {
+          if (e.type !== 'change') return;
+          UIManager.syncTocFontColorUI();
+          UIManager.scheduleAutoRegen();
+        });
 
         // ProjectManager
         R.register('save-project', () => ProjectManager.saveProject());
@@ -9621,6 +9788,12 @@
         this.setPageSize(ms);
         if (ms === 'custom') { Utils.getEl('customW').value = w; Utils.getEl('customH').value = h; }
       }
+      static syncTocFontColorUI() {
+        const enabled = Utils.getEl('tocFontColorEnabled');
+        const color = Utils.getEl('tocFontColor');
+        if (!enabled || !color) return;
+        color.disabled = !enabled.checked;
+      }
 
       /** 统一刷新所有联动 UI 控件（封面模式/自定义纸张/背景图/页背景切换/看图模式/页面尺寸）。
        *  在加载项目、加载预设、清除预设等场景统一调用，避免散落重复的6行同步代码。 */
@@ -9631,6 +9804,7 @@
         this.syncPageBgSwitcher();
         this.toggleKanshuMode();
         this.syncPageSizeUI();
+        this.syncTocFontColorUI();
       }
 
       static async checkAndLoadFonts(e) {
@@ -10358,6 +10532,6 @@
     });
   </script>
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v31edd6df95cf4e85bb4c19e7a9bdbcba1788362987495" integrity="sha512-iIg7k2xntmwu6/uSb5tpc/hySgZc4eoL31yB29W6tJFo2akwjPWcEqnCEdJvGexCL0KEQwVYv5BlowfhVz26hg==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
-<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a3b790373c722b6f',t:'MTc4OTQ3NDU5NA=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a3b7cd58ea0451ae',t:'MTc4OTQ3NzA5OA=='};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 
 </html>
